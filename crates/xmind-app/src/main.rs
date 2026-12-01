@@ -1,3 +1,7 @@
+// Windows 下以 GUI 子系统链接：双击/启动不再附带一个命令行黑窗。
+// debug 构建保留控制台，方便看 println 日志。
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod canvas;
 mod editor;

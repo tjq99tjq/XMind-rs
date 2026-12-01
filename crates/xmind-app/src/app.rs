@@ -301,7 +301,7 @@ impl App {
                 .default_width(240.0)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
-                    ui.heading(tr(self.lang, "outline"));
+                    ui.label(RichText::new(tr(self.lang, "outline")).size(13.0).strong());
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         let root = self.ed.doc.sheet().root.clone();
@@ -317,7 +317,7 @@ impl App {
                 .default_width(280.0)
                 .show(ctx, |ui| {
                     ui.add_space(4.0);
-                    ui.heading(tr(self.lang, "props"));
+                    ui.label(RichText::new(tr(self.lang, "props")).size(13.0).strong());
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         self.properties(ui);
@@ -347,8 +347,13 @@ impl App {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, _ctx: &Context) {
+        // 工具条统一规格：字号 13、控件高 24、内边距与间距一致。
+        // 之前菜单项（文件/主题风格）走默认 14 号字且没有固定高度，和旁边 24 高的按钮错位。
+        ui.spacing_mut().interact_size.y = 24.0;
+        ui.spacing_mut().button_padding = egui::vec2(6.0, 3.0);
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         let b = |ui: &mut egui::Ui, label: &str| ui.add_sized([0.0, 24.0], egui::Button::new(RichText::new(label).size(13.0)));
-        ui.menu_button(tr(self.lang, "file"), |ui| {
+        ui.menu_button(RichText::new(tr(self.lang, "file")).size(13.0), |ui| {
             self.file_menu(ui);
         });
         ui.separator();
@@ -378,7 +383,8 @@ impl App {
             self.ed.view.zoom_at((c.x, c.y), 1.0 / 1.2);
         }
         let z = format!("{:.0}%", self.ed.view.zoom * 100.0);
-        if b(ui, &z).clicked() {
+        // 固定宽度：缩放比例数字位数变化时工具条不跟着左右跳
+        if ui.add_sized([56.0, 24.0], egui::Button::new(RichText::new(&z).size(13.0))).clicked() {
             self.ed.view.zoom = 1.0;
         }
         if b(ui, "+").clicked() {
@@ -403,7 +409,7 @@ impl App {
             }
         }
         ui.separator();
-        ui.menu_button(tr(self.lang, "theme"), |ui| {
+        ui.menu_button(RichText::new(tr(self.lang, "theme")).size(13.0), |ui| {
             ui.label("界面样式");
             let dark = self.ui_dark;
             if ui.selectable_label(dark, "深色").clicked() {
@@ -582,12 +588,12 @@ impl App {
             let titles: Vec<String> = self.ed.doc.sheets.iter().map(|s| s.title.clone()).collect();
             for (i, t) in titles.iter().enumerate() {
                 let is_cur = i == cur;
-                let label = RichText::new(format!(" {} ", t)).size(12.5).color(if is_cur {
+                let label = RichText::new(format!(" {} ", t)).size(13.0).color(if is_cur {
                     Color32::WHITE
                 } else {
                     Color32::from_gray(90)
                 });
-                let btn = ui.add(egui::Button::new(label).fill(if is_cur {
+                let btn = ui.add_sized([0.0, 20.0], egui::Button::new(label).fill(if is_cur {
                     Color32::from_rgb(29, 122, 243)
                 } else {
                     Color32::from_gray(225)
@@ -602,7 +608,7 @@ impl App {
                     self.rename_sheet = Some((i, t.clone()));
                 }
             }
-            if ui.button("＋").on_hover_text(tr(self.lang, "add_sheet")).clicked() {
+            if ui.add_sized([22.0, 20.0], egui::Button::new(RichText::new("＋").size(13.0))).on_hover_text(tr(self.lang, "add_sheet")).clicked() {
                 self.ed.commit();
                 self.ed.doc.add_sheet();
                 self.ed.scene_ver += 1;
@@ -615,11 +621,11 @@ impl App {
                     } else {
                         tr(self.lang, "saved")
                     }))
-                    .size(11.5)
+                    .size(12.0)
                     .color(ui.visuals().weak_text_color()),
                 );
                 if self.ed.doc.sheets.len() > 1 {
-                    if ui.button("✕").on_hover_text(tr(self.lang, "del_sheet")).clicked() {
+                    if ui.add_sized([22.0, 20.0], egui::Button::new(RichText::new("✕").size(13.0))).on_hover_text(tr(self.lang, "del_sheet")).clicked() {
                         self.ed.commit();
                         let i = self.ed.doc.current;
                         self.ed.doc.sheets.remove(i);
@@ -630,7 +636,7 @@ impl App {
                         self.ed.sel_boundary = None;
                         self.ed.pending_fit = true;
                     }
-                    if ui.button("⧉").on_hover_text(tr(self.lang, "dup_sheet")).clicked() {
+                    if ui.add_sized([22.0, 20.0], egui::Button::new(RichText::new("⧉").size(13.0))).on_hover_text(tr(self.lang, "dup_sheet")).clicked() {
                         self.ed.commit();
                         let dup = self.ed.doc.sheet().clone();
                         let title = format!("{} 副本", dup.title);
@@ -656,7 +662,17 @@ impl App {
             } else {
                 "▸"
             };
-            if ui.small_button(chev).clicked() && has_children {
+            // 展开箭头固定 14x14 居中绘制：原先用 small_button，按钮自带内边距，
+            // 与右侧 13 号正文的基线和行高对不齐，整行看起来是抖的。
+            let (r_chev, resp_chev) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::click());
+            ui.painter().text(
+                r_chev.center(),
+                egui::Align2::CENTER_CENTER,
+                chev,
+                egui::FontId::proportional(12.0),
+                ui.visuals().weak_text_color(),
+            );
+            if resp_chev.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && has_children {
                 let id = t.id.clone();
                 self.ed.toggle_expand(&id);
             }
