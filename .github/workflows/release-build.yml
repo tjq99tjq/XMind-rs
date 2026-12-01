@@ -19,16 +19,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
-            package: macOS-arm64
+          # macOS runner 在本 fork 环境下不可用（configuration 'macos-14-arm64-us-default' is not supported）。
+          # 在支持 macOS runner 的账号/组织里把下面这行加回来即可恢复 macOS 产物：
+          # - os: macos-14
+          #   package: macOS-arm64
           - os: windows-latest
             package: Windows-x86_64
           - os: ubuntu-22.04
             package: Linux-x86_64
-        # macOS runner 在本 fork 环境下不可用（报 configuration 'macos-14-arm64-us-default' is not supported）。
-        # 在支持 macOS runner 的账号/组织里删掉下面这行 exclude 即可恢复 macOS 产物。
-        exclude:
-          - os: macos-14
     runs-on: ${{ matrix.os }}
     env:
       GH_TOKEN: ${{ github.token }}
