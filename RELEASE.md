@@ -46,6 +46,21 @@ gh release create vX.Y.Z --repo tjq99tjq/XMind-rs \
 
 5. 产物全部就位后 `gh release view vX.Y.Z` 核对 assets 数量与平台是否齐全。
 
+## Windows 一键发版
+
+上面 1–4 步可以用脚本一次做完（改版本 → 编译刷新 lock → 提交 → tag → 推送 → 建 Release）：
+
+```powershell
+./scripts/release-win.ps1 -Version 0.3.1 -NotesFile notes.md -Proxy http://127.0.0.1:7897
+```
+
+脚本会先校验 `CHANGELOG.md` 里是否已有 `## [0.3.1]` 段，没有就拒绝发版；GitHub 凭据从 `git credential fill` 自动读取（本机 Git 凭据管理器里已保存登录，无需再要 token），`-Proxy` 在网络慢时指定本地代理。
+
+## 本机认证现状
+
+- `git push` 依赖 Windows 凭据管理器里的 GitHub 凭据（GCM），首次推送会弹窗登录一次，之后自动复用。
+- `gh` 未做持久 `auth login`（本机令牌缺 `read:org` 会导致 `gh auth login` 被拒），发布时用 `git credential fill` 取同一份凭据注入 `GH_TOKEN` 环境变量即可，`gh api` / `gh release` 全部可用。
+
 ## 手动重建 / 补产物
 
 ```bash
