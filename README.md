@@ -5,6 +5,15 @@
 
 > 本项目为个人开源重实现，与 XMind Ltd. 无任何关联；"XMind" 名称仅用于文件格式兼容性说明。
 
+> **本仓库说明**：`tjq99tjq/XMind-rs` 是 [wooluo/XMind-rs](https://github.com/wooluo/XMind-rs) 的分支，在上游基础上补齐了以下能力，改动明细见 [CHANGELOG.md](CHANGELOG.md)：
+>
+> - 打开大文件白屏修复、超图自适应取景、大纲点击跳转画布
+> - 默认以 **XMind 8（legacy）格式**读写，保存的文件 XMind 8 可直接打开
+> - 任务排期（`org.xmind.ui.taskInfo`）完整保真，含 `start-date` / `duration` / `predecessors`
+> - 甘特图视图、界面深/浅色切换、符号字体回退
+>
+> 发行版产物统一命名 `XMind-RS-<tag>-<平台>.zip`，内含 `xmind-rs(.exe)` 与 `xmind-cli(.exe)`，由 tag 推送自动构建。
+
 ![项目计划示例](docs/screenshot-project.png)
 
 ## 功能总览
