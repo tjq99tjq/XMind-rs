@@ -110,8 +110,41 @@ fn parse_topic(el: &XmlElem) -> XRResult<Topic> {
             }
         }
     }
-    // boundaries
+    // gantt task info: <extensions><extension provider="org.xmind.ui.taskInfo">
+    if let Some(exts) = el.child("extensions") {
+        for ext in exts.children_named("extension") {
+            if ext.attr("provider") != Some("org.xmind.ui.taskInfo") {
+                continue;
+            }
+            if let Some(c) = ext.child("content") {
+                let mut ti = TaskInfo::default();
+                ti.start = c.child("start-date").map(|x| x.text.trim().to_string()).unwrap_or_default();
+                ti.duration = c.child("duration").map(|x| x.text.trim().to_string()).unwrap_or_default();
+                if let Some(ps) = c.child("predecessors") {
+                    for p in ps.children_named("predecessor") {
+                        ti.predecessors.push(Predecessor {
+                            task_id: p.attr("task-id").unwrap_or("").to_string(),
+                            kind: p.attr("type").unwrap_or("FS").to_string(),
+                        });
+                    }
+                }
+                if !ti.start.is_empty() || !ti.duration.is_empty() || !ti.predecessors.is_empty() {
+                    t.task = Some(ti);
+                }
+            }
+        }
+    }
+    // boundaries: XMind 8 wraps them in <boundaries>, tolerate inline too
+    let mut bnd: Vec<&XmlElem> = Vec::new();
     for b in el.children_named("boundary") {
+        bnd.push(b);
+    }
+    if let Some(bw) = el.child("boundaries") {
+        for b in bw.children_named("boundary") {
+            bnd.push(b);
+        }
+    }
+    for b in bnd {
         let (start, end) = parse_range_attr(b.attr("range"));
         t.boundaries.push(Boundary {
             id: b.attr("id").map(|s| s.to_string()).unwrap_or_else(new_id),
@@ -121,8 +154,17 @@ fn parse_topic(el: &XmlElem) -> XRResult<Topic> {
             color: None,
         });
     }
-    // summaries
+    // summaries: same, wrapped or inline
+    let mut smy: Vec<&XmlElem> = Vec::new();
     for s in el.children_named("summary") {
+        smy.push(s);
+    }
+    if let Some(sw) = el.child("summaries") {
+        for s in sw.children_named("summary") {
+            smy.push(s);
+        }
+    }
+    for s in smy {
         let (start, end) = parse_range_attr(s.attr("range"));
         let topic = s
             .child("topic")

@@ -32,7 +32,7 @@ impl View {
     }
     pub fn zoom_at(&mut self, anchor: (f32, f32), factor: f32) {
         let z0 = self.zoom;
-        self.zoom = (self.zoom * factor).clamp(0.1, 5.0);
+        self.zoom = (self.zoom * factor).clamp(0.002, 5.0);
         let k = self.zoom / z0;
         self.pan_x = anchor.0 - (anchor.0 - self.pan_x) * k;
         self.pan_y = anchor.1 - (anchor.1 - self.pan_y) * k;
@@ -773,6 +773,9 @@ impl Editor {
         self.presentation = None;
         self.scene_ver += 1;
         self.view = View::new();
+        // 打开文件后必须取景：否则 view 停在 zoom=1.0 / pan=0 的原点，
+        // 节点数多的图首屏就是一片空白
+        self.pending_fit = true;
         Ok(())
     }
 
@@ -788,6 +791,7 @@ impl Editor {
         self.presentation = None;
         self.scene_ver += 1;
         self.view = View::new();
+        self.pending_fit = true;
     }
 
     // ---------- presentation ----------

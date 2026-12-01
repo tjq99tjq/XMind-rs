@@ -20,9 +20,12 @@ pub struct App {
     pub lang: Lang,
     pub outline_visible: bool,
     pub props_visible: bool,
+    pub ui_dark: bool,
     pub show_new: bool,
     pub show_help: bool,
     pub show_about: bool,
+    pub show_gantt: bool,
+    pub gantt_day_px: f32,
     pub rename_sheet: Option<(usize, String)>,
     pub recent: Vec<PathBuf>,
     pub note_buf: Option<(String, String)>,
@@ -38,15 +41,20 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext, open_path: Option<PathBuf>, selftest: bool) -> App {
         let prefs = Prefs::load();
-        let _ = &cc;
+        // 应用界面样式（深色/浅色），默认深色
+        cc.egui_ctx
+            .set_visuals(if prefs.ui_dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         let mut app = App {
             ed: Editor::new(),
             lang: prefs.lang,
             outline_visible: prefs.outline,
             props_visible: true,
+            ui_dark: prefs.ui_dark,
             show_new: false,
             show_help: false,
             show_about: false,
+            show_gantt: std::env::var("XMIND_RS_GANTT").is_ok(),
+            gantt_day_px: 6.0,
             rename_sheet: None,
             recent: prefs.recent.clone(),
             note_buf: None,
@@ -248,6 +256,8 @@ impl App {
     // ---------- frame ----------
 
     pub fn frame_update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        // 每帧强制应用界面样式：系统主题/eframe 默认会覆盖一次设置，这里兜底
+        ctx.set_visuals(if self.ui_dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         if let Some(n) = &mut self.selftest_frames {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -326,6 +336,16 @@ impl App {
 
     // ---------- toolbar ----------
 
+    fn save_prefs(&self) {
+        let prefs = Prefs {
+            lang: self.lang,
+            outline: self.outline_visible,
+            recent: self.recent.clone(),
+            ui_dark: self.ui_dark,
+        };
+        prefs.save();
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, _ctx: &Context) {
         let b = |ui: &mut egui::Ui, label: &str| ui.add_sized([0.0, 24.0], egui::Button::new(RichText::new(label).size(13.0)));
         ui.menu_button(tr(self.lang, "file"), |ui| {
@@ -369,13 +389,37 @@ impl App {
             if let Some(sc) = &self.ed.scene {
                 let b = sc.bounds;
                 let sz = ui.ctx().screen_rect().size();
-                let z = ((sz.x - 200.0) / b.w.max(1.0)).min((sz.y - 160.0) / b.h.max(1.0)).clamp(0.15, 1.6);
-                self.ed.view.zoom = z;
-                self.ed.view.center_on((sz.x, sz.y), b, None);
+                let z_fit = ((sz.x - 200.0) / b.w.max(1.0)).min((sz.y - 160.0) / b.h.max(1.0));
+                if z_fit >= 0.08 {
+                    let z = z_fit.clamp(0.15, 1.6);
+                    self.ed.view.zoom = z;
+                    self.ed.view.center_on((sz.x, sz.y), b, None);
+                } else {
+                    // 超大图：改为定位到根节点，按可读比例显示
+                    let root_id = self.ed.doc.sheet().root.id.clone();
+                    let target = sc.rect_of(&root_id).unwrap_or(b);
+                    self.ed.view.center_on((sz.x, sz.y), target, Some(0.6));
+                }
             }
         }
         ui.separator();
         ui.menu_button(tr(self.lang, "theme"), |ui| {
+            ui.label("界面样式");
+            let dark = self.ui_dark;
+            if ui.selectable_label(dark, "深色").clicked() {
+                self.ui_dark = true;
+                ui.ctx().set_visuals(egui::Visuals::dark());
+                self.save_prefs();
+                ui.close_menu();
+            }
+            if ui.selectable_label(!dark, "浅色").clicked() {
+                self.ui_dark = false;
+                ui.ctx().set_visuals(egui::Visuals::light());
+                self.save_prefs();
+                ui.close_menu();
+            }
+            ui.separator();
+            ui.label("画布主题");
             for th in THEMES {
                 ui.horizontal(|ui| {
                     if ui.button(th.name).clicked() {
@@ -401,6 +445,9 @@ impl App {
             self.props_visible = !self.props_visible;
         }
         ui.separator();
+        if b(ui, "甘特图").on_hover_text("按 XMind 8 排期显示甘特图").clicked() {
+            self.show_gantt = true;
+        }
         if b(ui, tr(self.lang, "present")).clicked() {
             self.ed.start_presentation();
         }
@@ -569,10 +616,10 @@ impl App {
                         tr(self.lang, "saved")
                     }))
                     .size(11.5)
-                    .color(Color32::from_gray(120)),
+                    .color(ui.visuals().weak_text_color()),
                 );
                 if self.ed.doc.sheets.len() > 1 {
-                    if ui.button("🗑").on_hover_text(tr(self.lang, "del_sheet")).clicked() {
+                    if ui.button("✕").on_hover_text(tr(self.lang, "del_sheet")).clicked() {
                         self.ed.commit();
                         let i = self.ed.doc.current;
                         self.ed.doc.sheets.remove(i);
@@ -613,7 +660,7 @@ impl App {
                 let id = t.id.clone();
                 self.ed.toggle_expand(&id);
             }
-            let color = if is_sel { Color32::from_rgb(29, 122, 243) } else { Color32::from_gray(40) };
+            let color = if is_sel { Color32::from_rgb(29, 122, 243) } else { ui.visuals().text_color() };
             let max_w = ui.available_width() - 34.0;
             let text = t.text.clone();
             let galley = ui.ctx().fonts(|f| f.layout(text, egui::FontId::proportional(13.0), color, max_w));
@@ -624,6 +671,12 @@ impl App {
             if resp.clicked() {
                 let id = t.id.clone();
                 self.ed.select_topic(&id, false);
+                // 大纲点选后把画布滚到该节点（对齐 XMind 8 行为，保持当前缩放）
+                let target = self.ed.scene.as_ref().and_then(|sc| sc.rect_of(&id));
+                if let Some(r) = target {
+                    let sz = ui.ctx().screen_rect().size();
+                    self.ed.view.center_on((sz.x, sz.y), r, None);
+                }
             }
             if resp.double_clicked() {
                 let id = t.id.clone();
@@ -736,7 +789,7 @@ impl App {
             ui.label(
                 RichText::new("选择一个主题查看属性\n\n提示：Tab 新建子主题 · Enter 新建同级 · 双击编辑 · 右键更多操作")
                     .size(12.5)
-                    .color(Color32::from_gray(110)),
+                    .color(ui.visuals().weak_text_color()),
             );
             return;
         };
@@ -957,6 +1010,14 @@ impl App {
                 });
             self.show_new = open;
         }
+        if self.show_gantt {
+            let mut open = true;
+            egui::Window::new("甘特图")
+                .open(&mut open)
+                .default_size([980.0, 640.0])
+                .show(ctx, |ui| gantt_ui(&self.ed, &mut self.gantt_day_px, ui));
+            self.show_gantt = open;
+        }
         if self.show_help {
             let mut open = true;
             egui::Window::new(tr(self.lang, "shortcuts"))
@@ -980,7 +1041,7 @@ impl App {
                         ui.label(
                             egui::RichText::new(format!("版本 v{}", env!("CARGO_PKG_VERSION")))
                                 .size(13.0)
-                                .color(Color32::from_gray(110)),
+                                .color(ui.visuals().weak_text_color()),
                         );
                         ui.add_space(8.0);
                     });
@@ -1199,9 +1260,229 @@ impl eframe::App for App {
             lang: self.lang,
             outline: self.outline_visible,
             recent: self.recent.clone(),
+            ui_dark: self.ui_dark,
         };
         prefs.save();
     }
+}
+
+// ---------- gantt ----------
+
+struct TaskRow {
+    text: String,
+    start: i64,
+    days: i64,
+    prog: Option<f32>,
+    depth: usize,
+    done: bool,
+}
+
+fn collect_tasks(t: &Topic, out: &mut Vec<TaskRow>, depth: usize) {
+    if let Some(ti) = &t.task {
+        if let Some(s) = parse_day(&ti.start) {
+            let days = parse_dur(&ti.duration).max(1);
+            let prog = t.markers.iter().find_map(|m| match m {
+                Marker::Task(p) => Some(*p),
+                _ => None,
+            });
+            out.push(TaskRow {
+                text: t.text.clone(),
+                start: s,
+                days,
+                prog,
+                depth,
+                done: prog.map(|p| p >= 99.5).unwrap_or(false),
+            });
+        }
+    }
+    for c in &t.children {
+        collect_tasks(c, out, depth + 1);
+    }
+    for c in &t.detached {
+        collect_tasks(c, out, depth + 1);
+    }
+}
+
+fn parse_day(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let mut it = s.split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: u32 = it.next()?.parse().ok()?;
+    let d: u32 = it.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+fn parse_dur(s: &str) -> i64 {
+    let t: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+    t.parse().unwrap_or(1)
+}
+
+/// days since 1970-01-01 (Howard Hinnant's civil algorithm)
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u32;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe as i64 - 719468
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = (z - era * 146097) as u32;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn fmt_day(d: i64) -> String {
+    let (y, m, dd) = civil_from_days(d);
+    format!("{y}-{m:02}-{dd:02}")
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    let c: String = s.chars().take(n).collect();
+    if s.chars().count() > n {
+        format!("{c}…")
+    } else {
+        c
+    }
+}
+
+fn gantt_ui(ed: &crate::editor::Editor, day_px: &mut f32, ui: &mut egui::Ui) {
+    let mut rows = Vec::new();
+    collect_tasks(&ed.doc.sheet().root, &mut rows, 0);
+    if rows.is_empty() {
+        ui.label("这个画布没有排期数据。甘特图读的是 XMind 8 甘特视图里的「开始日期 + 工期」，没有的话先在 XMind 8 里排一下期。");
+        return;
+    }
+    rows.sort_by_key(|r| (r.start, r.depth));
+    let min_day = rows.iter().map(|r| r.start).min().unwrap_or(0);
+    let max_day = rows.iter().map(|r| r.start + r.days).max().unwrap_or(1);
+    let span = (max_day - min_day).max(1) as f32;
+
+    ui.horizontal(|ui| {
+        ui.label(format!("{} 个任务 · {} → {}", rows.len(), fmt_day(min_day), fmt_day(max_day)));
+        ui.add(egui::Slider::new(day_px, 1.0..=20.0).text("每天像素"));
+        ui.label(egui::RichText::new("绿=已完成 蓝=进行中 灰=未开始 红竖线=今天").size(11.0).weak());
+    });
+    ui.separator();
+
+    let name_w = 240.0_f32;
+    let row_h = 21.0_f32;
+    let head = 24.0_f32;
+    let text_color = ui.visuals().text_color();
+    let faint = ui.visuals().faint_bg_color;
+
+    egui::ScrollArea::both().show(ui, |ui| {
+        let width = (name_w + span * *day_px + 30.0).max(420.0);
+        let height = head + rows.len() as f32 * row_h + 6.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let p = ui.painter();
+
+        // 月刻度
+        let (mut yy, mut mm, _) = civil_from_days(min_day);
+        let mut cur = days_from_civil(yy, mm, 1);
+        if cur < min_day {
+            mm += 1;
+            if mm > 12 {
+                mm = 1;
+                yy += 1;
+            }
+            cur = days_from_civil(yy, mm, 1);
+        }
+        while cur <= max_day {
+            let x = rect.left() + name_w + (cur - min_day) as f32 * *day_px;
+            p.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+            );
+            let (y2, m2, _) = civil_from_days(cur);
+            p.text(
+                egui::pos2(x + 3.0, rect.top() + 2.0),
+                egui::Align2::LEFT_TOP,
+                format!("{y2}-{m2:02}"),
+                egui::FontId::proportional(11.0),
+                text_color,
+            );
+            mm += 1;
+            if mm > 12 {
+                mm = 1;
+                yy += 1;
+            }
+            cur = days_from_civil(yy, mm, 1);
+        }
+
+        for (i, r) in rows.iter().enumerate() {
+            let y = rect.top() + head + i as f32 * row_h;
+            if i % 2 == 0 {
+                p.rect_filled(
+                    egui::Rect::from_min_size(egui::pos2(rect.left(), y), egui::vec2(width, row_h)),
+                    0.0,
+                    faint,
+                );
+            }
+            let label = format!("{}{}", "  ".repeat(r.depth.min(8)), r.text);
+            p.text(
+                egui::pos2(rect.left() + 6.0, y + 4.0),
+                egui::Align2::LEFT_TOP,
+                truncate(&label, 30),
+                egui::FontId::proportional(11.5),
+                text_color,
+            );
+            let x0 = rect.left() + name_w + (r.start - min_day) as f32 * *day_px;
+            let w = (r.days as f32 * *day_px).max(2.0);
+            let bar = egui::Rect::from_min_size(egui::pos2(x0, y + 3.0), egui::vec2(w, row_h - 7.0));
+            let base = if r.done {
+                egui::Color32::from_rgb(110, 150, 130)
+            } else {
+                match r.prog {
+                    Some(pg) if pg > 0.0 => egui::Color32::from_rgb(96, 148, 220),
+                    Some(_) => egui::Color32::from_rgb(160, 168, 180),
+                    None => egui::Color32::from_rgb(120, 160, 220),
+                }
+            };
+            p.rect_filled(bar, 3.0, base);
+            if let Some(pg) = r.prog {
+                let pw = (w * pg / 100.0).clamp(0.0, w);
+                if pw > 0.5 {
+                    p.rect_filled(
+                        egui::Rect::from_min_size(bar.min, egui::vec2(pw, bar.height())),
+                        3.0,
+                        egui::Color32::from_rgb(44, 104, 200),
+                    );
+                }
+            }
+            p.text(
+                egui::pos2(x0 + 4.0, y + 4.0),
+                egui::Align2::LEFT_TOP,
+                format!("{}d", r.days),
+                egui::FontId::proportional(10.0),
+                egui::Color32::WHITE,
+            );
+        }
+
+        let today = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() / 86400)
+            .unwrap_or(0)) as i64;
+        if today >= min_day && today <= max_day {
+            let x = rect.left() + name_w + (today - min_day) as f32 * *day_px;
+            p.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
+                egui::Stroke::new(1.5, egui::Color32::from_rgb(225, 85, 85)),
+            );
+        }
+    });
 }
 
 pub type AppResult = XRResult<()>;

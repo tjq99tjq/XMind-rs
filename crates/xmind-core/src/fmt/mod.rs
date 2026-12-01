@@ -3,6 +3,7 @@ pub mod markdown;
 pub mod opml;
 pub mod plaintext;
 pub mod xmind_legacy;
+pub mod xmind_legacy_write;
 pub mod xmind_zen;
 pub mod xml_util;
 
@@ -65,7 +66,9 @@ fn load_assets<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, d
     }
 }
 
-/// Save a .xmind file (XMind Zen compatible JSON + our lossless extension).
+/// Save a .xmind file in **legacy XMind 8 format** (`content.xml`), so that
+/// XMind 8 / 25 can open the result directly. Falls back nothing: this is the
+/// default writer now.
 pub fn save_xmind(doc: &Doc, path: &Path) -> XRResult<()> {
-    xmind_zen::write(doc, path)
+    xmind_legacy_write::write(doc, path)
 }

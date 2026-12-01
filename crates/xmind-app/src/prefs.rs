@@ -1,16 +1,22 @@
 use crate::i18n::Lang;
 use std::path::PathBuf;
 
+fn ui_dark_default() -> bool {
+    true
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Prefs {
     pub lang: Lang,
     pub outline: bool,
     pub recent: Vec<PathBuf>,
+    #[serde(default = "ui_dark_default")]
+    pub ui_dark: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { lang: Lang::Zh, outline: true, recent: Vec::new() }
+        Prefs { lang: Lang::Zh, outline: true, recent: Vec::new(), ui_dark: false }
     }
 }
 

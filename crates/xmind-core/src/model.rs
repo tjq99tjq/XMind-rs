@@ -135,6 +135,29 @@ pub struct Summary {
     pub topic: Topic,
 }
 
+/// XMind 8 gantt data, stored in
+/// `<extensions><extension provider="org.xmind.ui.taskInfo"><content>…`
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct TaskInfo {
+    /// `YYYY-MM-DD`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start: String,
+    /// e.g. `15d`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub duration: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub predecessors: Vec<Predecessor>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Predecessor {
+    /// id of the predecessor topic
+    pub task_id: Id,
+    /// FS / SS / FF / SF
+    #[serde(default)]
+    pub kind: String,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum Arrows {
     #[default]
@@ -193,6 +216,9 @@ pub struct Topic {
     pub boundaries: Vec<Boundary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summaries: Vec<Summary>,
+    /// gantt scheduling info (XMind 8 taskInfo extension)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskInfo>,
 }
 
 fn default_true() -> bool {

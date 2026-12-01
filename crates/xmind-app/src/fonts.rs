@@ -103,6 +103,16 @@ pub fn install(ctx: &Context) -> Option<String> {
     // using it as the primary works.
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "sys-cjk".into());
     fonts.families.entry(FontFamily::Monospace).or_default().push("sys-cjk".into());
+    // 追加 Segoe UI Symbol 作为 fallback：雅黑缺 ↩ ↪ ⤢ ☰ ▶ ◉ ⓘ ⧉ ▸ ▾ 等符号字形，
+    // 不挂这条链，界面上这些按钮/展开箭头会渲染成方框（tofu）
+    if let Ok(sym) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+        fonts.font_data.insert(
+            "sys-sym".into(),
+            FontData { font: Cow::Owned(sym), index: 0, tweak: Default::default() },
+        );
+        fonts.families.entry(FontFamily::Proportional).or_default().push("sys-sym".into());
+        fonts.families.entry(FontFamily::Monospace).or_default().push("sys-sym".into());
+    }
     ctx.set_fonts(fonts);
     Some(sf.family)
 }

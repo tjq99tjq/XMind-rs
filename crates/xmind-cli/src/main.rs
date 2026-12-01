@@ -143,7 +143,13 @@ fn run(args: &[String]) -> Result<String, String> {
                 scale = args.get(p + 1).and_then(|s| s.parse().ok()).unwrap_or(2.0);
             }
             let doc = xmind_core::export::import(Path::new(input)).map_err(|e| e.to_string())?;
-            xmind_core::export::export(&doc, &out, scale).map_err(|e| e.to_string())?;
+            let is_xmind = out.extension().map(|e| e.eq_ignore_ascii_case("xmind")).unwrap_or(false);
+            if is_xmind {
+                // .xmind 一律写回 legacy XMind 8 格式
+                xmind_core::fmt::save_xmind(&doc, &out).map_err(|e| e.to_string())?;
+            } else {
+                xmind_core::export::export(&doc, &out, scale).map_err(|e| e.to_string())?;
+            }
             let kb = std::fs::metadata(&out).map(|m| m.len() / 1024).unwrap_or(0);
             Ok(format!("已转换 {} → {} ({} KB)", input, out.display(), kb))
         }

@@ -132,12 +132,24 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
         if let Some(sc) = &ed.scene {
             let b = sc.bounds;
             if b.w > 1.0 && b.h > 1.0 {
-                let z = ((rect.width() - 40.0) / b.w).min((rect.height() - 40.0) / b.h).clamp(0.15, 1.6);
-                ed.view.zoom = z;
-                ed.view.center_on((rect.width(), rect.height()), b, None);
+                let z_fit = ((rect.width() - 40.0) / b.w).min((rect.height() - 40.0) / b.h);
+                if z_fit >= 0.08 {
+                    // 图能装进视口：保持原有“适应画布”行为
+                    let z = z_fit.clamp(0.15, 1.6);
+                    ed.view.zoom = z;
+                    ed.view.center_on((rect.width(), rect.height()), b, None);
+                } else {
+                    // 超大图（数万像素）：强行“看全”只会缩成一条线，
+                    // 改为按可读比例打开并定位到当前画布的根节点
+                    let root_id = ed.doc.sheet().root.id.clone();
+                    let target = sc.rect_of(&root_id).unwrap_or(b);
+                    ed.view.center_on((rect.width(), rect.height()), target, Some(0.6));
+                }
+                // 只有真正完成取景才清标志：大文件首帧 scene 可能还没算好，
+                // 此时保留标志，等下一帧再取景（否则永远停在 zoom=1.0 的空白处）
+                ed.pending_fit = false;
             }
         }
-        ed.pending_fit = false;
     }
     let mut scene_owned = std::mem::take(&mut ed.scene).expect("scene");
     let scene = &scene_owned;
