@@ -7,7 +7,14 @@ dist/
 .work/
 /*.png
 
-# 开发期辅助脚本只留本地，不入库：仓库保持纯 Rust 实现
+# 仓库保持纯 Rust：任何位置都不跟踪 PowerShell / 批处理 / shell 脚本，
+# GUI 自动化与截图辅助脚本只留在 .work/ 本地
+*.ps1
+*.psm1
+*.psd1
+*.bat
+*.cmd
+*.sh
 tools/*.ps1
 scripts/*.ps1
 scripts/*.bat
