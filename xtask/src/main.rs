@@ -149,12 +149,32 @@ fn release(
     set_version(root, version)?;
     run(root, "cargo", &["build", "--release", "-p", "xmind-app", "-p", "xmind-cli"])?;
 
-    // 2. 提交
+    // 2. 提交（上次发到一半中断、这次没有新改动时不报错）
     run(root, "git", &["add", "-A"])?;
-    run(root, "git", &["commit", "-m", &format!("chore(release): {version}")])?;
+    let staged = Command::new("git")
+        .args(["diff", "--cached", "--quiet"])
+        .current_dir(root)
+        .output()
+        .map(|o| !o.status.success())
+        .unwrap_or(true);
+    if staged {
+        run(root, "git", &["commit", "-m", &format!("chore(release): {version}")])?;
+    } else {
+        println!("没有需要提交的改动，跳过提交");
+    }
 
-    // 3. tag
-    run(root, "git", &["tag", "-a", &tag, "-m", &tag])?;
+    // 3. tag（已存在就跳过，方便推送中断后重试）
+    let tag_exists = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", &format!("refs/tags/{tag}")])
+        .current_dir(root)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if tag_exists {
+        println!("tag {tag} 已存在，跳过创建");
+    } else {
+        run(root, "git", &["tag", "-a", &tag, "-m", &tag])?;
+    }
 
     if skip_push {
         println!("已跳过推送（--skip-push），本地 tag 已建：{tag}");
@@ -183,21 +203,29 @@ fn release(
     // 5. 建 Release（token 复用 git 里已登录的 GitHub 凭据）
     let token = gh_token().ok_or("取不到 GitHub 凭据，先手动 git push 一次完成登录")?;
     let gh = gh_exe();
-    let mut cmd = format!(
-        "\"{}\" release create {} --repo {} --title {} --verify-tag",
-        gh, tag, repo, tag
-    );
-    match &notes {
-        Some(f) => cmd.push_str(&format!(" --notes-file \"{}\"", f)),
-        None => cmd.push_str(&format!(" --notes \"见 CHANGELOG.md 的 {version} 段\"")),
-    }
-    println!("$ {cmd}");
-    let st = Command::new("cmd")
-        .args(["/C", &cmd])
+    // 直接 spawn，别拼命令行走 cmd /C —— 带引号的绝对路径会被 cmd 当成命令名，
+    // 报 "'\"C:\Program Files\GitHub CLI\gh.exe\"' 不是内部或外部命令"。
+    let mut c = Command::new(&gh);
+    c.arg("release")
+        .arg("create")
+        .arg(&tag)
+        .arg("--repo")
+        .arg(&repo)
+        .arg("--title")
+        .arg(&tag)
+        .arg("--verify-tag")
         .current_dir(root)
-        .env("GH_TOKEN", token)
-        .status()
-        .map_err(|e| format!("启动 gh 失败：{e}"))?;
+        .env("GH_TOKEN", token);
+    match &notes {
+        Some(f) => {
+            c.arg("--notes-file").arg(f);
+        }
+        None => {
+            c.arg("--notes").arg(format!("见 CHANGELOG.md 的 {version} 段"));
+        }
+    }
+    println!("$ {gh} release create {tag} --repo {repo} --notes-file …");
+    let st = c.status().map_err(|e| format!("启动 gh 失败：{e}"))?;
     if !st.success() {
         return Err(format!("创建 Release 失败（退出码 {:?}）", st.code()));
     }
