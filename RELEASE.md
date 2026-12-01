@@ -1,0 +1,58 @@
+# 发布与日志维护
+
+本仓库是 `wooluo/XMind-rs` 的分支，版本节奏与日志只在本仓库内维护。
+
+## 版本号唯一来源
+
+`Cargo.toml` 的 `[workspace.package] version`，三个 crate 均通过 `version.workspace = true` 继承，**不要单独改 crate 级版本**。
+
+改完版本必须让 `Cargo.lock` 同步：
+
+```bash
+cargo build --release -p xmind-app -p xmind-cli
+```
+
+CI 使用 `cargo build --release --locked`，`Cargo.lock` 里 workspace 成员仍是旧版本号会直接构建失败。
+
+## 每次改动的固定流程
+
+1. 改代码，本地编译通过。
+2. 在 `CHANGELOG.md` 的 `## [未发布]` 下追加条目，按「新增 / 变更 / 修复 / 移除 / 已知限制 / 验证」分类；同一问题反复修的合并为一条，不重复堆条目。
+3. 涉及行为变化的，同步更新 README 的功能说明。
+4. 提交：`git commit`，类型前缀用 `feat` / `fix` / `chore` / `docs`。一次逻辑改动一个提交，不把无关格式化混进来。
+5. 需要给用户验证的版本才发 Release；日常迭代只进 `main`。
+
+## 发版步骤
+
+1. 把 `## [未发布]` 整段移到 `## [X.Y.Z] - YYYY-MM-DD`，`未发布` 复位为「_暂无_」。
+2. 递增 `Cargo.toml` 版本，重新构建刷新 `Cargo.lock`，提交（建议 `chore(release): X.Y.Z`）。
+3. 打 annotated tag 并推送：
+
+```bash
+git tag -a vX.Y.Z -m "vX.Y.Z：<一句话要点>"
+git push origin main vX.Y.Z
+```
+
+4. 推 tag 会触发 `.github/workflows/release-build.yml`，在 macOS-arm64 / Windows-x86_64 / Linux-x86_64 三平台构建，打包 `XMind-RS-<tag>-<平台>.zip`（内含原始名 `xmind-rs` / `xmind-rs.exe` 与 `xmind-cli`），生成 `.sha256` 后自动上传到 Release。
+
+   注意：`gh release upload` 要求 Release 已存在，所以 **先建 Release 再等 CI 上传**：
+
+```bash
+gh release create vX.Y.Z --repo tjq99tjq/XMind-rs \
+  --title "vX.Y.Z — <标题>" --notes-file notes.md --verify-tag
+```
+
+5. 产物全部就位后 `gh release view vX.Y.Z` 核对 assets 数量与平台是否齐全。
+
+## 手动重建 / 补产物
+
+```bash
+gh workflow run release-build --repo tjq99tjq/XMind-rs -f tag=vX.Y.Z
+```
+
+fork 仓库的 Actions 默认可能未启用，用 `gh api -X PUT repos/<owner>/<repo>/actions/permissions -F enabled=true` 打开。
+
+## 日志的红线
+
+- 「已知限制」必须如实写：内嵌图片不写回、`styles.xml` 为空骨架、`Revisions` / `Thumbnails` 不写回、甘特只读、筛选未实现。用户按实际数据决策，掩盖限制比承认限制代价大得多。
+- 「验证」只写实测数字与结论，不写预期值；改了功能但没复测的既有数字，要么重测要么标注测于哪个版本。

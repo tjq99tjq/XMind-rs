@@ -15,16 +15,22 @@ permissions:
 
 jobs:
   build:
+    # macOS runner 在本 fork 环境下不可用（报 configuration 'macos-14-arm64-us-default' is not supported），
+    # 故先把 macos 项置为 enabled: false；在支持的账号/组织里改回 true 即可恢复 macOS 产物。
+    if: ${{ matrix.enabled != false }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: macos-14
             package: macOS-arm64
+            enabled: false
           - os: windows-latest
             package: Windows-x86_64
+            enabled: true
           - os: ubuntu-22.04
             package: Linux-x86_64
+            enabled: true
     runs-on: ${{ matrix.os }}
     env:
       GH_TOKEN: ${{ github.token }}
