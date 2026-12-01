@@ -33,7 +33,9 @@ git tag -a vX.Y.Z -m "vX.Y.Z：<一句话要点>"
 git push origin main vX.Y.Z
 ```
 
-4. 推 tag 会触发 `.github/workflows/release-build.yml`，在 macOS-arm64 / Windows-x86_64 / Linux-x86_64 三平台构建，打包 `XMind-RS-<tag>-<平台>.zip`（内含原始名 `xmind-rs` / `xmind-rs.exe` 与 `xmind-cli`），生成 `.sha256` 后自动上传到 Release。
+4. 推 tag 会触发 `.github/workflows/release-build.yml`，按矩阵构建并打包 `XMind-RS-<tag>-<平台>.zip`（内含原始名 `xmind-rs` / `xmind-rs.exe` 与 `xmind-cli`），生成 `.sha256` 后自动上传到 Release。
+
+   当前矩阵只有 **Windows-x86_64** 与 **Linux-x86_64**：本 fork 环境下 macOS runner 不可用（报 `configuration 'macos-14-arm64-us-default' is not supported`），`macos-14` 项以注释形式留在文件里，在支持 macOS runner 的账号下取消注释即可恢复（注意 `matrix.include` 不能写成"先 include 再 exclude 同一项"，GitHub 会判为 workflow 解析失败）。
 
    注意：`gh release upload` 要求 Release 已存在，所以 **先建 Release 再等 CI 上传**：
 
