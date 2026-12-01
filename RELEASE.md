@@ -46,15 +46,15 @@ gh release create vX.Y.Z --repo tjq99tjq/XMind-rs \
 
 5. 产物全部就位后 `gh release view vX.Y.Z` 核对 assets 数量与平台是否齐全。
 
-## Windows 一键发版
+## 一键发版（纯 Rust）
 
-上面 1–4 步可以用脚本一次做完（改版本 → 编译刷新 lock → 提交 → tag → 推送 → 建 Release）：
+上面 1–4 步由仓库自带的 `xtask` 一次做完（改版本 → 编译刷新 lock → 提交 → tag → 推送 → 建 Release）：
 
-```powershell
-./scripts/release-win.ps1 -Version 0.3.1 -NotesFile notes.md -Proxy http://127.0.0.1:7897
+```bash
+cargo xtask release --version X.Y.Z --notes notes.md --proxy http://127.0.0.1:7897
 ```
 
-脚本会先校验 `CHANGELOG.md` 里是否已有 `## [0.3.1]` 段，没有就拒绝发版；GitHub 凭据从 `git credential fill` 自动读取（本机 Git 凭据管理器里已保存登录，无需再要 token），`-Proxy` 在网络慢时指定本地代理。
+`cargo xtask` 的别名定义在 `.cargo/config.toml`（`[alias] xtask = "run --package xtask --"`），没有它就得写 `cargo run -p xtask -- release …`。发版前它先校验 `CHANGELOG.md` 里已有 `## [X.Y.Z]` 段，没有就直接拒绝；GitHub 凭据从 `git credential fill` 自动读取（本机 Git 凭据管理器里已保存登录，无需再要 token），`--proxy` 在网络慢时指定本地代理。中途断了可以原地重跑：没有新改动会跳过提交，tag 已存在会跳过创建，只补剩下的推送 / 建 Release。
 
 ## 本机认证现状
 
@@ -71,5 +71,5 @@ fork 仓库的 Actions 默认可能未启用，用 `gh api -X PUT repos/<owner>/
 
 ## 日志的红线
 
-- 「已知限制」必须如实写：内嵌图片不写回、`styles.xml` 为空骨架、`Revisions` / `Thumbnails` 不写回、甘特只读、筛选未实现。用户按实际数据决策，掩盖限制比承认限制代价大得多。
+- 「已知限制」必须如实写：PPTX / CSV 导出、Word / Excel 的导入、`.mpp` 二进制写入、甘特时间轴单位切换（小时 / 星期 / 月）与左侧任务内联编辑都还没做。用户按实际数据决策，掩盖限制比承认限制代价大得多。
 - 「验证」只写实测数字与结论，不写预期值；改了功能但没复测的既有数字，要么重测要么标注测于哪个版本。
