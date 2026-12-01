@@ -60,7 +60,7 @@
 - **多选拖拽只移动了一个**：拖拽结算只取了 `sel.first()`，其余选中主题原地不动。新增 `Editor::move_many`，整批一起挂到目标下（顺序按大纲先序保持；祖先和后代同时选中时只移动祖先，后代跟着走；一次撤销）。
 - **单击选中失效**：指针释放那一帧 `interact_pointer_pos()` 已经是 `None`，而点击处理用的正是它，算不出命中点，于是"点了没反应"。改为取 `pointer.latest_pos()`。
 - **最近文件不记录**：`push_recent` 只改内存里的列表，`prefs.json` 仅在切换语言/主题时写入，eframe 的 `save` 回调在未启用持久化时根本不会触发，所以关掉程序记录就没了。现在打开/另存为/最近列表点选后立即落盘；文件菜单里「最近文件」始终显示（空时提示"还没有打开过文件"），并加「清除记录」。
-- **保存丢修订历史 / 丢配色**：保存时原先只写 `content.xml` + 空的 `styles.xml`，包里其余条目（`Revisions/*` 36 个修订快照、`Thumbnails/thumbnail.png`、`styles.xml` 里的 master style、`meta.xml`、`metadata.json`）全部消失；`<sheet>` 上的 `theme="…"` 属性也没写出去，重新打开就回默认配色。现在读取时把这类条目原样收进 `Doc::passthrough`，保存时逐字节写回（同名资源跳过），并输出 `sheet theme`。实测 13.76MB / 11,491 主题的《大文件样本》往返前后 41 个条目、36 个修订、缩略图、`styles.xml`(302B)、`meta.xml`(428B) 完全一致。
+- **保存丢修订历史 / 丢配色**：保存时原先只写 `content.xml` + 空的 `styles.xml`，包里其余条目（`Revisions/*` 36 个修订快照、`Thumbnails/thumbnail.png`、`styles.xml` 里的 master style、`meta.xml`、`metadata.json`）全部消失；`<sheet>` 上的 `theme="…"` 属性也没写出去，重新打开就回默认配色。现在读取时把这类条目原样收进 `Doc::passthrough`，保存时逐字节写回（同名资源跳过），并输出 `sheet theme`。实测 13.76MB / 11,491 主题的文件往返前后 41 个条目、36 个修订、缩略图、`styles.xml`(302B)、`meta.xml`(428B) 完全一致。
 - **XMind 8 格式保存丢图**（替代 0.3.0「内嵌图片不写回」的限制）：legacy 读取端解析 `<xhtml:img xhtml:src="xap:resources/…">`，还原主题的图片引用与宽高；写入端按资源的真实格式（png / jpg / gif / webp / svg，扩展名不对时按字节头判定）打包进 `resources/`，并在 `content.xml` 输出对应 `<xhtml:img>` 引用。原先是「字节保留但无人引用」，XMind 8 打开看不到图。
 - **Windows 启动附带命令行黑窗**：`main.rs` 增加 `windows_subsystem = "windows"`（仅 release 生效），PE 头 Subsystem 由 `3`(Console) 变为 `2`(GUI)；debug 构建仍保留控制台便于看日志。
 - **过期测试**：`io_test.rs` 的 `xmind_roundtrip_lossless` 与 `xmind_content_json_compat` 仍按旧默认（zen / content.json）断言，而应用默认保存已改为 legacy，现改为显式调用 `fmt::xmind_zen::write`；另新增 `legacy_image_roundtrip` 覆盖图片引用与字节往返。
