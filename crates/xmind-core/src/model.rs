@@ -18,6 +18,10 @@ pub enum Structure {
     Timeline,
     Fishbone,
     Matrix,
+    /// 思维导图（顺时针 / 逆时针 / 不平衡）——XMind 8 的三个变体，布局同思维导图
+    MapClockwise,
+    MapAnticlockwise,
+    MapUnbalanced,
 }
 
 impl Structure {
@@ -32,6 +36,9 @@ impl Structure {
             Structure::Timeline => "org.xmind.ui.timeline.horizontal",
             Structure::Fishbone => "org.xmind.ui.fishbone.left",
             Structure::Matrix => "org.xmind.ui.spreadsheet", // XMind calls matrix "spreadsheet"
+            Structure::MapClockwise => "org.xmind.ui.map.clockwise",
+            Structure::MapAnticlockwise => "org.xmind.ui.map.anticlockwise",
+            Structure::MapUnbalanced => "org.xmind.ui.map.unbalanced",
         }
     }
     pub fn from_xmind_class(s: &str) -> Structure {
@@ -46,8 +53,18 @@ impl Structure {
             if s.contains("up") { Structure::OrgUp } else { Structure::OrgDown }
         } else if s.contains("logic") && s.contains("left") {
             Structure::LogicLeft
-        } else if s.contains("logic") || s.contains("map") {
-            if s.contains("map") { Structure::Map } else { Structure::LogicRight }
+        } else if s.contains("map") {
+            if s.contains("clockwise") {
+                Structure::MapClockwise
+            } else if s.contains("anticlockwise") {
+                Structure::MapAnticlockwise
+            } else if s.contains("unbalanced") {
+                Structure::MapUnbalanced
+            } else {
+                Structure::Map
+            }
+        } else if s.contains("logic") {
+            Structure::LogicRight
         } else if s.contains("tree") {
             Structure::Tree
         } else {
@@ -56,7 +73,7 @@ impl Structure {
     }
     pub fn name_zh(&self) -> &'static str {
         match self {
-            Structure::LogicRight => "思维导图",
+            Structure::LogicRight => "逻辑图（右）",
             Structure::LogicLeft => "逻辑图（左）",
             Structure::Map => "双向导图",
             Structure::OrgDown => "组织结构图（下）",
@@ -65,6 +82,9 @@ impl Structure {
             Structure::Timeline => "时间线",
             Structure::Fishbone => "鱼骨图",
             Structure::Matrix => "矩阵图",
+            Structure::MapClockwise => "思维导图（顺时针）",
+            Structure::MapAnticlockwise => "思维导图（逆时针）",
+            Structure::MapUnbalanced => "思维导图（不平衡）",
         }
     }
 }
@@ -204,6 +224,10 @@ pub struct Topic {
     pub side: Option<Side>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TopicStyle>,
+    /// 原文件里这个主题引用的样式 id（styles.xml 中的 `<style id=…>`）。
+    /// 打开时保留、保存时写回，否则原有的内联配色在存盘后会全部失效。
+    #[serde(default)]
+    pub style_id: Option<String>,
     /// free nudge from the layout position
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<(f32, f32)>,
@@ -223,6 +247,25 @@ pub struct Topic {
 
 fn default_true() -> bool {
     true
+}
+
+/// 筛选时保留：自身命中、或其下有命中节点（祖先链要留着才连得上）；
+/// 命中节点自身的整棵子树也保留，方便继续看上下文。
+fn keep_tree(t: &Topic, pred: &dyn Fn(&Topic) -> bool, keep_self: bool, all_below: bool) -> Option<Topic> {
+    let hit = all_below || pred(t);
+    let mut out = t.clone();
+    out.children = t.children.iter().filter_map(|c| keep_tree(c, pred, hit, hit)).collect();
+    out.detached = t.detached.iter().filter_map(|c| keep_tree(c, pred, hit, hit)).collect();
+    out.summaries = t
+        .summaries
+        .iter()
+        .filter_map(|s| keep_tree(&s.topic, pred, hit, hit).map(|topic| Summary { topic, ..s.clone() }))
+        .collect();
+    if keep_self || hit || !out.children.is_empty() || !out.detached.is_empty() || !out.summaries.is_empty() {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 impl Topic {
@@ -521,6 +564,13 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// 按条件裁剪出一份只含匹配节点（及其祖先/后代）的副本，用于筛选视图。
+    pub fn filtered(&self, pred: &dyn Fn(&Topic) -> bool) -> Sheet {
+        let mut out = self.clone();
+        out.root = keep_tree(&self.root, pred, true, false).unwrap_or_else(|| self.root.clone());
+        out
+    }
+
     pub fn new(title: impl Into<String>, root_text: impl Into<String>) -> Sheet {
         Sheet {
             id: new_id(),
@@ -611,6 +661,9 @@ pub struct DocCore {
 pub struct Doc {
     pub core: DocCore,
     pub assets: BTreeMap<Id, Asset>,
+    /// 原 .xmind 包里我们不必重写的条目（styles.xml / meta.xml / Revisions/* /
+    /// Thumbnails/* …）。保存时按原字节写回，避免丢修订历史与主题配色。
+    pub passthrough: Vec<(String, Vec<u8>)>,
 }
 
 impl Deref for Doc {
@@ -635,6 +688,7 @@ impl Doc {
                 theme: "classic-blue".into(),
             },
             assets: BTreeMap::new(),
+            passthrough: Vec::new(),
         }
     }
 
@@ -659,6 +713,44 @@ impl Doc {
         let n = self.sheets.len() + 1;
         self.sheets.push(Sheet::new(format!("画布 {n}"), "中心主题"));
         self.current = self.sheets.len() - 1;
+    }
+
+    /// 添加附件：XMind 8 的附件本身就是「文件名当标题、xlink:href 指向包内文件」的子主题。
+    /// 返回新附件主题的 id。
+    pub fn add_attachment(&mut self, parent: &str, file_name: &str, kind: &str, data: Vec<u8>) -> Option<Id> {
+        let tid = crate::id::new_id();
+        let file_name = file_name.trim();
+        if file_name.is_empty() {
+            return None;
+        }
+        let ext = file_name.rsplit('.').next().unwrap_or(kind).to_ascii_lowercase();
+        let ext = if ext == file_name.to_ascii_lowercase() { kind.to_ascii_lowercase() } else { ext };
+        // 包内文件名用主题 id，保证唯一；扩展名沿用原文件，XMind 8 靠它决定用什么程序打开
+        let path = format!("xap:attachments/{tid}.{ext}");
+        self.assets.insert(
+            tid.clone(),
+            Asset { kind: if ext == "jpeg" { "jpg".into() } else { ext }, data },
+        );
+        let p = self.topic_mut(parent)?;
+        p.children.push(Topic {
+            id: tid.clone(),
+            text: file_name.to_string(),
+            link: Some(path),
+            expanded: true,
+            ..Default::default()
+        });
+        Some(tid)
+    }
+
+    /// 找出附件主题引用的 asset id（`xap:attachments/<id>.<ext>` 里的 `<id>`）。
+    pub fn attachment_asset(link: &str) -> Option<&str> {
+        let f = link.trim().trim_start_matches("xap:").trim_start_matches("attachments/");
+        let id = f.split('.').next()?;
+        if id.is_empty() || f == link {
+            None
+        } else {
+            Some(id)
+        }
     }
 
     /// Snapshot for undo/redo (excludes assets — they only grow).

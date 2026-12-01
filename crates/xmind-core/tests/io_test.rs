@@ -52,7 +52,8 @@ fn sample_doc() -> Doc {
 fn xmind_roundtrip_lossless() {
     let doc = sample_doc();
     let path = std::env::temp_dir().join("xr_roundtrip.xmind");
-    fmt::save_xmind(&doc, &path).unwrap();
+    // zen/JSON writer: full-fidelity round-trip (legacy writer is the app default)
+    fmt::xmind_zen::write(&doc, &path).unwrap();
     let loaded = fmt::load_xmind(&path).unwrap();
     assert_eq!(loaded.core, doc.core);
     std::fs::remove_file(&path).ok();
@@ -64,7 +65,7 @@ fn xmind_content_json_compat() {
     // writing, then reading with xmindrs ignored — verify structure/text survive
     let doc = sample_doc();
     let path = std::env::temp_dir().join("xr_compat.xmind");
-    fmt::save_xmind(&doc, &path).unwrap();
+    fmt::xmind_zen::write(&doc, &path).unwrap();
     let file = std::fs::File::open(&path).unwrap();
     let mut zip = zip::ZipArchive::new(file).unwrap();
     let mut content = String::new();
@@ -282,4 +283,31 @@ fn summary_delete() {
     assert!(sh.root.summaries.is_empty());
     assert_eq!(sh.root.children.len(), 3);
     assert!(!sh.delete_summary_by_topic(&tid)); // 幂等
+}
+
+#[test]
+fn legacy_image_roundtrip() {
+    use xmind_core::model::{Asset, ImageRef};
+    let mut doc = Doc::new();
+    doc.sheets[0].root.text = "带图的根".into();
+    let mut child = Topic::new("有图分支");
+    let png: Vec<u8> = b"\x89PNG\r\n\x1a\nfake-png-bytes".to_vec();
+    doc.assets.insert("resA".into(), Asset { kind: "png".into(), data: png.clone() });
+    child.image = Some(ImageRef { asset: "resA".into(), w: 240.0, h: 160.0 });
+    doc.sheets[0].root.insert_child(None, child);
+
+    let path = std::env::temp_dir().join("xr_legacy_image.xmind");
+    fmt::save_xmind(&doc, &path).unwrap();
+    let loaded = fmt::load_xmind(&path).unwrap();
+    let img = loaded.sheets[0]
+        .root
+        .children[0]
+        .image
+        .clone()
+        .expect("legacy 读取应还原图片引用");
+    assert_eq!(img.asset, "resA");
+    assert_eq!((img.w, img.h), (240.0, 160.0));
+    let asset = loaded.assets.get("resA").expect("图片字节应随包读回");
+    assert_eq!(asset.data, png);
+    std::fs::remove_file(&path).ok();
 }

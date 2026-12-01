@@ -2,6 +2,36 @@ use crate::col::{Col, WHITE};
 use crate::geo::{star_pts, V2};
 use crate::scene::Prim;
 
+include!(concat!(env!("OUT_DIR"), "/marker_icons.rs"));
+
+/// XMind 8 标记图标（PNG，32×32）按 id 查找
+pub fn icon_png(id: &str) -> Option<&'static [u8]> {
+    ICONS.iter().find_map(|(k, b)| if *k == id { Some(*b) } else { None })
+}
+
+/// 按档位取图标：0=16px(1x)、1=24px(1.5x)、2=32px(2x)。
+/// 选与实际绘制像素最接近的一档，避免 32px 缩到 16px 的模糊。
+pub fn icon_png_tier(id: &str, tier: u8) -> Option<&'static [u8]> {
+    let table: &'static [(&'static str, &'static [u8])] = match tier {
+        0 => ICONS_16,
+        1 => ICONS_24,
+        _ => ICONS_32,
+    };
+    table.iter().find_map(|(k, b)| if *k == id { Some(*b) } else { None })
+}
+
+/// 是否为 XMind 8 已知标记 id
+pub fn is_known_id(id: &str) -> bool {
+    crate::marker_sheet::GROUPS.iter().any(|g| g.ids.iter().any(|x| *x == id))
+}
+
+fn static_id(id: &str) -> Option<&'static str> {
+    crate::marker_sheet::GROUPS
+        .iter()
+        .find_map(|g| g.ids.iter().find(|x| **x == id).copied())
+}
+
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ColKey {
     Red,
@@ -65,7 +95,7 @@ pub enum Sym {
     Idea,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Marker {
     Priority(u8), // 1..=9
     Task(f32),    // 0..=100 percent
@@ -75,6 +105,8 @@ pub enum Marker {
     Heart(ColKey),
     Face(Face),
     Symbol(Sym),
+    /// XMind 8 其余标记（箭头 / 月份 / 星期 / 半星 / 各种符号），存原始 marker id
+    Icon(Box<str>),
 }
 
 pub fn priority_color(p: u8) -> Col {
@@ -126,6 +158,7 @@ impl Marker {
                 Sym::Question => "symbol-question".into(),
                 Sym::Idea => "symbol-idea".into(),
             },
+            Marker::Icon(id) => id.to_string(),
         }
     }
 
@@ -152,14 +185,18 @@ impl Marker {
         let parts: Vec<&str> = id.splitn(2, '-').collect();
         if parts.len() == 2 {
             let name = parts[1];
-            if let Some(c) = ColKey::from_xmind(name) {
-                return match parts[0] {
-                    "flag" => Some(Marker::Flag(c)),
-                    "star" => Some(Marker::Star(c)),
-                    "people" => Some(Marker::People(c)),
-                    "heart" => Some(Marker::Heart(c)),
-                    _ => None,
-                };
+            // 仅 7 个基础色映射到 ColKey；XMind 8 另有 gray / dark-green / dark-gray，
+            // 这些保留为 Icon，避免把 gray 折成 black。
+            if matches!(name, "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "black") {
+                if let Some(c) = ColKey::from_xmind(name) {
+                    return match parts[0] {
+                        "flag" => Some(Marker::Flag(c)),
+                        "star" => Some(Marker::Star(c)),
+                        "people" => Some(Marker::People(c)),
+                        "heart" => Some(Marker::Heart(c)),
+                        _ => None,
+                    };
+                }
             }
         }
         Some(match id {
@@ -170,7 +207,10 @@ impl Marker {
             "symbol-attention" => Marker::Symbol(Sym::Attention),
             "symbol-question" => Marker::Symbol(Sym::Question),
             "symbol-idea" => Marker::Symbol(Sym::Idea),
-            _ => return None,
+            _ => match static_id(id) {
+                Some(s) => Marker::Icon(s.into()),
+                None => return None,
+            },
         })
     }
 
@@ -336,6 +376,9 @@ impl Marker {
                     center: true,
                 });
             }
+            Marker::Icon(_) => {
+                // 图标路径由 layout 直接画 PNG（见 layout.rs），这里不产生矢量图元
+            }
         }
         ps
     }
@@ -358,7 +401,23 @@ mod tests {
             Marker::Face(Face::Laugh),
             Marker::Symbol(Sym::Question),
         ] {
-            assert_eq!(Marker::from_xmind_id(&m.to_xmind_id()), Some(m), "{m:?}");
+            assert_eq!(Marker::from_xmind_id(&m.to_xmind_id()), Some(m.clone()), "{m:?}");
         }
+    }
+
+    #[test]
+    fn xmind8_marker_sheet_is_complete() {
+        let mut n = 0;
+        for g in crate::marker_sheet::GROUPS {
+            for id in g.ids {
+                let m = Marker::from_xmind_id(id).unwrap_or_else(|| panic!("无法识别 {id}"));
+                let got = m.to_xmind_id();
+                assert_eq!(&got, *id, "id 往返不一致: {id} -> {got}");
+                assert!(icon_png(id).is_some(), "缺少图标 {id}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, ICONS.len(), "分组表与图标数量不一致");
+        assert!(n >= 140, "XMind 8 标记集应有 140+ 个，实际 {n}");
     }
 }

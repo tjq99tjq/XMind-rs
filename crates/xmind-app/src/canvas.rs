@@ -84,8 +84,57 @@ fn hit_test(scene: &Scene, w: V2) -> Option<Hit> {
     None
 }
 
-pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
-    let size = ui.available_size();
+/// 拖拽起手用的"宽松"命中：圆钮、节点边缘、外框几像素内都算按在这个节点上。
+/// 点击/选中仍走精确的 hit_test，不受影响。
+fn hit_topic_loose(scene: &Scene, w: V2) -> Option<String> {
+    match hit_test(scene, w) {
+        Some(Hit::Topic(id)) | Some(Hit::Badge(id)) => return Some(id),
+        _ => {}
+    }
+    for h in &scene.hits {
+        if let HitTarget::Topic(id) = &h.target {
+            if h.rect.inflate(4.0).contains(w) {
+                return Some(id.clone());
+            }
+        }
+    }
+    // 主题实际矩形（含形状外框）再退一步兜底
+    for (id, r) in &scene.rects {
+        if r.inflate(6.0).contains(w) {
+            return Some(id.clone());
+        }
+    }
+    None
+}
+
+/// 找离指针最近的主题作为落点（排除被拖动的主题与概要）。
+/// 不要求指针正好压在主题上：拖到两个兄弟主题之间的空隙里也能落到最近的那个，
+/// 这样"拖到某个子主题的上/下沿"就一定能把节点插到那个位置。
+/// 返回 (目标 id, 指针在目标矩形里的纵向相对位置 0..1, 指针到目标的距离)
+fn drag_target(scene: &Scene, exclude: &[String], w: V2) -> Option<(String, f32, f32)> {
+    let mut best: Option<(String, f32, f32, f32)> = None; // (id, dist², rel, 面积)
+    for (id, r) in &scene.rects {
+        if id.starts_with("sum-") || exclude.iter().any(|d| d == id) {
+            continue;
+        }
+        let cx = w.x.clamp(r.x, r.right());
+        let cy = w.y.clamp(r.y, r.bottom());
+        let d2 = (w.x - cx).powi(2) + (w.y - cy).powi(2);
+        let area = r.w * r.h;
+        let rel = if r.h > 1.0 { ((w.y - r.y) / r.h).clamp(0.0, 1.0) } else { 0.5 };
+        let better = match &best {
+            None => true,
+            // 距离相同时取更小的那个主题（深处的子主题压在上面的情况）
+            Some((_, bd2, _, barea)) => d2 < *bd2 - 0.001 || ((d2 - *bd2).abs() <= 0.001 && area < *barea),
+        };
+        if better {
+            best = Some((id.clone(), d2, rel, area));
+        }
+    }
+    best.map(|(id, d2, rel, _)| (id, rel, d2.sqrt()))
+}
+
+pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.available_size();
     let canvas = ui.allocate_rect(ERect::from_min_size(ui.cursor().min, size), Sense::click_and_drag());
     let rect = canvas.rect;
     let painter = ui.painter().clone();
@@ -95,17 +144,23 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
     let theme_id = ed.doc.sheet().theme.clone().unwrap_or_else(|| ed.doc.theme.clone());
     let drill_top = ed.drill.last().cloned().unwrap_or_default();
     let edit_buf = ed.editing.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
-    let key = (ed.scene_ver, ed.doc.current, drill_top, edit_buf, theme_id.clone());
+    let fkey = match &ed.filter {
+        Some(f) => format!("{:?}:{}", f.kind, f.value),
+        None => String::new(),
+    };
+    let key = (ed.scene_ver, ed.doc.current, drill_top, edit_buf, theme_id.clone(), ed.numbering, fkey);
     if ed.scene.is_none() || ed.scene_key != key {
         let measurer = EguiMeasurer { ctx: &ctx };
-        let sheet = ed.doc.sheet();
+        let filtered = ed.filter.as_ref().and_then(|f| ed.filtered_sheet(f));
+        let sheet = filtered.as_ref().unwrap_or_else(|| ed.doc.sheet());
         let edit = ed.editing.as_ref().map(|(id, buf)| (id.as_str(), buf.as_str()));
-        let scene = xmind_core::layout::build_scene_root(
+        let scene = xmind_core::layout::build_scene_view(
             sheet,
             &theme_id,
             &measurer,
             edit,
             ed.drill.last().map(|s| s.as_str()),
+            ed.numbering,
         );
         ed.scene = Some(scene);
         ed.scene_key = key;
@@ -118,12 +173,15 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
             .map(|(k, a)| (k.clone(), a.data.clone()))
             .collect();
         for (k, data) in assets {
-            if let Ok(img) = image::load_from_memory(&data) {
-                let rgba = img.to_rgba8();
-                let sz = (rgba.width(), rgba.height());
-                let ci = egui::ColorImage::from_rgba_unmultiplied([sz.0 as usize, sz.1 as usize], rgba.as_raw());
-                let handle = ctx.load_texture(format!("img-{k}"), ci, egui::TextureOptions::default());
-                ed.tex_cache.insert(k, handle);
+            match image::load_from_memory(&data) {
+                Ok(img) => {
+                    let rgba = img.to_rgba8();
+                    let sz = (rgba.width(), rgba.height());
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([sz.0 as usize, sz.1 as usize], rgba.as_raw());
+                    let handle = ctx.load_texture(format!("img-{k}"), ci, egui::TextureOptions::default());
+                    ed.tex_cache.insert(k, handle);
+                }
+                Err(e) => eprintln!("[xmind-rs] image decode failed {k}: {e}"),
             }
         }
     }
@@ -282,25 +340,58 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
     });
 
     if canvas.drag_started() {
-        let over_topic = world.and_then(|w| match hit_test(scene, w) {
-            Some(Hit::Topic(id)) => Some(id),
-            _ => None,
+        // 起手点要用“按下那一刻”的位置。拖拽判定通常在指针已经移动几像素后才触发，
+        // 拿当帧位置去命中，小节点、节点边缘、右上角展开圆钮很容易被判成空白，
+        // 于是按住子主题拖动结果变成了框选。
+        let press = ctx.input(|i| i.pointer.press_origin()).or(pointer);
+        let press_world = press.map(|p| {
+            let (x, y) = v.to_world(p.x, p.y);
+            V2::new(x, y)
         });
+        // 圆钮和节点边缘也算按在节点上：拖动就是这个节点跟着走
+        let over_topic = press_world.and_then(|w| hit_topic_loose(scene, w));
         let mods = ctx.input(|i| i.modifiers);
+        let root_id = ed.doc.sheet().root.id.clone();
         match over_topic {
+            // 按住根节点拖动 = 平移画布
+            Some(id) if id == root_id => {
+                ed.drag = None;
+                ed.drag_mode = DragMode::Pan;
+                let p = press.unwrap_or_else(|| pointer.unwrap_or(pos2(0.0, 0.0)));
+                ed.drag_origin = (p.x, p.y);
+                ed.drag_last = (p.x, p.y);
+            }
             Some(id) => {
                 if !ed.sel.contains(&id) {
-                    ed.select_topic(&id, mods.ctrl || mods.shift);
+                    ed.click_select(&id, mods.ctrl, mods.shift);
                 }
+                let w = press_world.or(world).unwrap();
+                let mut bb: Option<Rect> = None;
+                for sid in &ed.sel {
+                    if let Some(r) = scene.rect_of(sid) {
+                        bb = Some(match bb {
+                            Some(b) => b.union(&r),
+                            None => r,
+                        });
+                    }
+                }
+                ed.drag = Some(crate::editor::DragState {
+                    ids: ed.sel.clone(),
+                    start: (w.x, w.y),
+                    cur: (w.x, w.y),
+                    active: false,
+                    bb: bb.map(|b| (b.x, b.y, b.w, b.h)).unwrap_or((w.x, w.y, 0.0, 0.0)),
+                });
                 ed.drag_mode = DragMode::MoveTopics;
-                let w = world.unwrap();
                 ed.drag_origin = (w.x, w.y);
                 ed.drag_last = (w.x, w.y);
                 ed.drag_moved = false;
             }
+            // 空白处按住拖动 = 框选（不再平移；要平移按住根节点拖，或用滚轮）
             _ => {
-                ed.drag_mode = if mods.shift { DragMode::RectSelect } else { DragMode::Pan };
-                let p = pointer.unwrap();
+                ed.drag = None;
+                ed.drag_mode = DragMode::RectSelect;
+                let p = press.unwrap_or_else(|| pointer.unwrap_or(pos2(0.0, 0.0)));
                 ed.drag_origin = (p.x, p.y);
                 ed.drag_last = (p.x, p.y);
             }
@@ -322,56 +413,112 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
             }
         }
         DragMode::MoveTopics => {
-            if canvas.dragged() {
-                if let Some(w) = world {
-                    let dx = w.x - ed.drag_last.0;
-                    let dy = w.y - ed.drag_last.1;
-                    if (w.x - ed.drag_origin.0).abs() + (w.y - ed.drag_origin.1).abs() > 3.0 {
-                        ed.drag_moved = true;
+            // 拖动中：只更新幽灵框的位置，绝不改模型（不写 offset、不触发重排）
+            let down = ctx.input(|i| i.pointer.primary_down());
+            let cur_pos = ctx.input(|i| i.pointer.latest_pos());
+            if let Some(d) = ed.drag.as_mut() {
+                if let Some(p) = cur_pos {
+                    let (wx, wy) = v.to_world(p.x, p.y);
+                    d.cur = (wx, wy);
+                    if !d.active && ((wx - d.start.0).abs() + (wy - d.start.1).abs()) * v.zoom > 4.0 {
+                        d.active = true;
                     }
-                    if ed.drag_moved {
-                        let ids = ed.sel.clone();
-                        for id in ids {
-                            if let Some(t) = ed.doc.sheet_mut().find_mut(&id) {
-                                if let Some(abs) = t.abs_pos {
-                                    t.abs_pos = Some((abs.0 + dx, abs.1 + dy));
-                                } else {
-                                    let o = t.offset.unwrap_or((0.0, 0.0));
-                                    t.offset = Some((o.0 + dx, o.1 + dy));
-                                }
-                            }
-                        }
-                        ed.scene_ver += 1;
-                    }
-                    ed.drag_last = (w.x, w.y);
                 }
             }
-            if canvas.drag_stopped() {
-                if let (true, Some(w)) = (ed.drag_moved, world) {
-                    let dragged = ed.sel.clone();
-                    if let Some(Hit::Topic(target)) = hit_test(scene, w) {
-                        if !dragged.contains(&target) {
-                            if let Some(first) = dragged.first().cloned() {
-                                // target must not be inside the dragged subtree
-                                let inside = ed
-                                    .doc
-                                    .sheet()
-                                    .find(&first)
-                                    .map(|t| t.find(&target).is_some())
-                                    .unwrap_or(false);
-                                if inside {
-                                    ed.toast = Some(("不能移动到自己的子主题下".into(), 2.0));
-                                } else if ed.parent_info(&target).map(|(p, _)| p) == Some(first.clone()) {
-                                    ed.toast = Some(("不能移动到自己的子主题下".into(), 2.0));
+            if let Some(d) = &ed.drag {
+                if d.active {
+                    let dx = d.cur.0 - d.start.0;
+                    let dy = d.cur.1 - d.start.1;
+                    let gb = ERect::from_min_max(
+                        w2s(d.bb.0 + dx, d.bb.1 + dy),
+                        w2s(d.bb.0 + d.bb.2 + dx, d.bb.1 + d.bb.3 + dy),
+                    );
+                    painter.rect_filled(gb, 6.0, Color32::from_rgba_unmultiplied(29, 122, 243, 45));
+                    painter.rect_stroke(gb, 6.0, Stroke::new(2.0, Color32::from_rgba_unmultiplied(29, 122, 243, 210)));
+                    if let Some((tid, rel, dist)) = drag_target(scene, &d.ids, V2::new(d.cur.0, d.cur.1)) {
+                        if dist * v.zoom <= 80.0 {
+                            if let Some(r) = scene.rect_of(&tid) {
+                                let sr = rect_of(&r);
+                                if rel < 0.28 || rel > 0.72 {
+                                    // 落在目标的上沿/下沿 = 同级排序，画一条绿色插入线
+                                    let yl = if rel < 0.28 { sr.top() - 1.0 } else { sr.bottom() + 1.0 };
+                                    painter.add(egui::Shape::line_segment(
+                                        [pos2(sr.left() - 6.0, yl), pos2(sr.right() + 6.0, yl)],
+                                        Stroke::new(3.0, Color32::from_rgb(34, 197, 94)),
+                                    ));
                                 } else {
-                                    ed.move_subtree(&first, &target, None);
+                                    // 落在目标中间 = 成为它的子主题，绿框高亮
+                                    painter.rect_stroke(sr.expand(4.0), 8.0, Stroke::new(2.5, Color32::from_rgb(34, 197, 94)));
                                 }
                             }
                         }
                     }
                 }
-                ed.drag_mode = DragMode::None;
-                ed.drag_moved = false;
+            }
+            // 松手（或指针已抬起）：一次性结算，把节点插到落点
+            if canvas.drag_stopped() || !down {
+                if let Some(d) = ed.drag.take() {
+                    let mut moved = false;
+                    if d.active {
+                        if let Some((tid, rel, dist)) = drag_target(scene, &d.ids, V2::new(d.cur.0, d.cur.1)) {
+                            if dist * v.zoom <= 80.0 {
+                                let ids = d.ids.clone();
+                                if let Some(first) = ids.first().cloned() {
+                                    // 不能插到自己的子树里
+                                    let inside = ed.doc.sheet().find(&first).map(|t| t.find(&tid).is_some()).unwrap_or(false);
+                                    if inside {
+                                        ed.toast = Some(("不能移动到自己的子主题下".into(), 2.0));
+                                    } else if rel < 0.28 || rel > 0.72 {
+                                        // 上/下沿：插到目标前/后，成为它的兄弟
+                                        if let Some((pid, idx)) = ed.parent_info(&tid) {
+                                            let mut at = if rel < 0.28 { idx } else { idx + 1 };
+                                            let mut skip = false;
+                                            if let Some((cpid, cidx)) = ed.parent_info(&first) {
+                                                if ids.len() == 1 && cpid == pid {
+                                                    // 单个、同父内移动：目标下标要减掉自己先被拔出的影响
+                                                    if at == cidx || at == cidx + 1 {
+                                                        skip = true; // 相当于原位
+                                                    } else if cidx < at {
+                                                        at -= 1;
+                                                    }
+                                                }
+                                            }
+                                            if !skip {
+                                                moved = if ids.len() > 1 {
+                                                    ed.move_many(&ids, &pid, Some(at))
+                                                } else {
+                                                    ed.move_subtree(&first, &pid, Some(at))
+                                                };
+                                            }
+                                        }
+                                    } else if ed.parent_info(&first).map(|(p, _)| p) != Some(tid.clone()) {
+                                        // 中间：整批成为目标的子主题
+                                        moved = if ids.len() > 1 {
+                                            ed.move_many(&ids, &tid, None)
+                                        } else {
+                                            ed.move_subtree(&first, &tid, None)
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // 兜底：清掉可能残留的手动偏移，保证松手后回到标准布局（不会重叠）
+                    let mut cleared = false;
+                    for id in &d.ids {
+                        if let Some(t) = ed.doc.sheet_mut().find_mut(id) {
+                            if t.abs_pos.is_none() && t.offset.is_some() {
+                                t.offset = None;
+                                cleared = true;
+                            }
+                        }
+                    }
+                    if moved || cleared {
+                        ed.scene_ver += 1;
+                    }
+                    ed.drag_mode = DragMode::None;
+                    ed.drag_moved = false;
+                }
             }
         }
         DragMode::RectSelect => {
@@ -379,6 +526,7 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
             if canvas.dragged() {
                 let b = pointer.unwrap_or(a);
                 let sel_rect = ERect::from_two_pos(a, b);
+                painter.rect_filled(sel_rect, 2.0, Color32::from_rgba_unmultiplied(29, 122, 243, 18));
                 painter.rect_stroke(sel_rect, 2.0, Stroke::new(1.5, sel_color));
                 let (x0, y0) = ed.view.to_world(sel_rect.left(), sel_rect.top());
                 let (x1, y1) = ed.view.to_world(sel_rect.right(), sel_rect.bottom());
@@ -389,7 +537,8 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
                         ids.push(id.clone());
                     }
                 }
-                ed.sel = ids;
+                let shift = ctx.input(|i| i.modifiers.shift);
+                ed.box_select(&ids, shift);
             }
             if canvas.drag_stopped() {
                 ed.drag_mode = DragMode::None;
@@ -398,9 +547,18 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
         DragMode::None => {}
     }
 
-    // click / double-click
-    if let Some(w) = world {
-        if canvas.clicked() || canvas.drag_stopped() {
+    // click / double-click（只处理真正的单击；拖拽松手不能再改选择）
+    // 注意：释放那一帧 interact_pointer_pos() 已经是 None，这里必须取 latest_pos，
+    // 否则单击永远算不出命中（表现为“点了没选中”）。
+    let click_world = ctx
+        .input(|i| i.pointer.latest_pos())
+        .or(pointer)
+        .map(|p| {
+            let (x, y) = v.to_world(p.x, p.y);
+            V2::new(x, y)
+        });
+    if let Some(w) = click_world {
+        if canvas.clicked() {
             if ed.pending_rel.is_some() {
                 match hit_test(scene, w) {
                     Some(Hit::Topic(t)) => {
@@ -412,8 +570,8 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
                 match hit_test(scene, w) {
                     Some(Hit::Badge(id)) => ed.toggle_expand(&id),
                     Some(Hit::Topic(id)) => {
-                        let extend = ctx.input(|i| i.modifiers.ctrl || i.modifiers.shift);
-                        ed.select_topic(&id, extend);
+                        let m = ctx.input(|i| i.modifiers);
+                        ed.click_select(&id, m.ctrl, m.shift);
                     }
                     Some(Hit::Rel(rid)) => {
                         ed.sel.clear();
@@ -702,7 +860,7 @@ fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
     let events: Vec<egui::Event> = ctx.input(|i| i.events.clone());
     let mut handled_nav = false;
     for ev in events {
-        let egui::Event::Key { key, pressed: true, .. } = ev else { continue };
+        let egui::Event::Key { key, pressed: true, modifiers, .. } = ev else { continue };
         if matches!(key, egui::Key::Tab | egui::Key::Enter | egui::Key::Space) {
             handled_nav = true;
         }
@@ -741,6 +899,17 @@ fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
             egui::Key::Delete | egui::Key::Backspace => {
                 if !ed.sel.is_empty() || ed.sel_rel.is_some() || ed.sel_boundary.is_some() {
                     ed.delete_selected();
+                }
+            }
+            // Alt+↑/↓ 调整同级顺序（XMind 8 的「上移/下移主题」）
+            egui::Key::ArrowUp if modifiers.alt => {
+                if let Some(id) = ed.primary().cloned() {
+                    ed.move_sibling(&id, -1);
+                }
+            }
+            egui::Key::ArrowDown if modifiers.alt => {
+                if let Some(id) = ed.primary().cloned() {
+                    ed.move_sibling(&id, 1);
                 }
             }
             egui::Key::ArrowUp => nav_sibling(ed, -1),
@@ -902,18 +1071,88 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
             }
             ui.close_menu();
         }
+        ui.separator();
+        if ui.button("附件…").on_hover_text("附件就是主题的子主题，文件打进 xmind 包内").clicked() {
+            if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                let mut n = 0;
+                for p in paths {
+                    if ed.add_attachment_file(&id, &p).is_some() {
+                        n += 1;
+                    }
+                }
+                if n > 0 {
+                    ed.toast = Some((format!("已添加 {n} 个附件"), 2.5));
+                }
+            }
+            ui.close_menu();
+        }
+        if ui.button("录音备注…").clicked() {
+            if let Some(paths) = rfd::FileDialog::new()
+                .add_filter("音频", &["mp3", "wav", "m4a", "aac", "ogg", "flac"])
+                .pick_files()
+            {
+                for p in paths {
+                    ed.add_attachment_file(&id, &p);
+                }
+            }
+            ui.close_menu();
+        }
+        if let Some((aid, name)) = attachment_of(ed, &id) {
+            if ui.button(format!("打开附件（{name}）")).clicked() {
+                open_attachment(ed, &aid, &name);
+                ui.close_menu();
+            }
+            if ui.button("附件另存为…").clicked() {
+                if let Some(p) = rfd::FileDialog::new().set_file_name(&name).save_file() {
+                    if let Some(a) = ed.doc.assets.get(&aid) {
+                        match std::fs::write(&p, &a.data) {
+                            Ok(_) => ed.toast = Some(("附件已另存".into(), 2.5)),
+                            Err(e) => ed.toast = Some((format!("另存失败: {e}"), 3.0)),
+                        }
+                    }
+                }
+                ui.close_menu();
+            }
+        }
     });
     ui.menu_button(tr(lang, "marker"), |ui| {
-        for (name, ms) in crate::editor::marker_groups() {
-            ui.menu_button(name, |ui| {
-                for m in ms {
-                    if ui.button(marker_label(&m)).clicked() {
-                        ed.toggle_marker(&id, m);
+        ui.set_max_width(240.0);
+        // 已设置的标记：逐个可删（点 ✕）
+        let cur: Vec<Marker> = ed.topic(&id).map(|t| t.markers.clone()).unwrap_or_default();
+        if cur.is_empty() {
+            ui.label(egui::RichText::new("当前没有标记").size(11.5).color(ui.visuals().weak_text_color()));
+        } else {
+            ui.label(egui::RichText::new("当前标记（✕ 单个移除）").size(11.5));
+            ui.horizontal_wrapped(|ui| {
+                for m in &cur {
+                    let mid = m.to_xmind_id();
+                    let h = ed.tex_cache.get(&format!("mk:{mid}")).cloned();
+                    crate::editor::marker_button(ui, h.as_ref(), &mid, true);
+                    if ui.small_button("✕").on_hover_text(format!("移除 {mid}")).clicked() {
+                        ed.remove_marker(&id, &mid);
                         ui.close_menu();
                     }
                 }
             });
         }
+        ui.separator();
+        for (name, ms) in crate::editor::marker_groups() {
+            ui.menu_button(name, |ui| {
+                ui.set_max_width(220.0);
+                ui.horizontal_wrapped(|ui| {
+                    for m in &ms {
+                        let mid = m.to_xmind_id();
+                        let on = cur.iter().any(|x| x.to_xmind_id() == mid);
+                        let h = ed.tex_cache.get(&format!("mk:{mid}")).cloned();
+                        let r = crate::editor::marker_button(ui, h.as_ref(), &mid, on);
+                        if r.clicked() {
+                            ed.toggle_marker(&id, m.clone());
+                        }
+                    }
+                });
+            });
+        }
+        ui.separator();
         if ui.button(tr(lang, "remove_marker")).clicked() {
             ed.clear_markers(&id);
             ui.close_menu();
@@ -961,6 +1200,9 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
             Structure::Timeline,
             Structure::Fishbone,
             Structure::Matrix,
+            Structure::MapClockwise,
+            Structure::MapAnticlockwise,
+            Structure::MapUnbalanced,
         ] {
             if ui.button(st.name_zh()).clicked() {
                 ed.set_structure(&id, Some(st));
@@ -985,6 +1227,35 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
         }
     }
     ui.separator();
+    ui.menu_button("排序", |ui| {
+        if ui.add_enabled(!is_root, egui::Button::new("上移 (Alt+↑)")).clicked() {
+            let tid = ed.primary().cloned().unwrap_or_default();
+            ed.move_sibling(&tid, -1);
+            ui.close_menu();
+        }
+        if ui.add_enabled(!is_root, egui::Button::new("下移 (Alt+↓)")).clicked() {
+            let tid = ed.primary().cloned().unwrap_or_default();
+            ed.move_sibling(&tid, 1);
+            ui.close_menu();
+        }
+    });
+    ui.menu_button("格式", |ui| {
+        if ui.add_enabled(!ed.sel.is_empty(), egui::Button::new("复制样式（格式刷）")).clicked() {
+            if ed.copy_style_from_primary() {
+                ed.toast = Some(("已复制主题样式，选中目标后「应用样式」".into(), 3.0));
+            } else {
+                ed.toast = Some(("该主题没有自定义样式可复制".into(), 3.0));
+            }
+            ui.close_menu();
+        }
+        if ui.add_enabled(ed.style_clip.is_some() && !ed.sel.is_empty(), egui::Button::new("应用样式到选中")).clicked() {
+            if ed.paste_style_to_selection() {
+                ed.toast = Some(("已把样式应用到选中主题".into(), 2.5));
+            }
+            ui.close_menu();
+        }
+    });
+    ui.separator();
     if ui.add_enabled(!is_root, egui::Button::new(format!("{} (Del)", tr(lang, "delete")))).clicked() {
         ed.delete_selected();
         ui.close_menu();
@@ -1003,15 +1274,29 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
     }
 }
 
-fn marker_label(m: &Marker) -> String {
-    match m {
-        Marker::Priority(p) => format!("P{p}"),
-        Marker::Task(t) => format!("进度 {}%", *t as i32),
-        Marker::Flag(c) => format!("旗帜 {:?}", c),
-        Marker::Star(c) => format!("星 {:?}", c),
-        Marker::People(c) => format!("人 {:?}", c),
-        Marker::Heart(_) => "心".into(),
-        Marker::Face(f) => format!("{f:?}"),
-        Marker::Symbol(s) => format!("{s:?}"),
+/// 附件主题 -> (包内资源 id, 文件名)
+pub fn attachment_of(ed: &Editor, tid: &str) -> Option<(String, String)> {
+    let t = ed.doc.sheet().find(tid)?;
+    let link = t.link.as_deref()?;
+    let aid = xmind_core::model::Doc::attachment_asset(link)?.to_string();
+    ed.doc.assets.contains_key(&aid).then(|| (aid, t.text.clone()))
+}
+
+/// 把附件写到临时目录，交给系统默认程序打开
+pub fn open_attachment(ed: &Editor, aid: &str, name: &str) {
+    let Some(a) = ed.doc.assets.get(aid) else { return };
+    let dir = std::env::temp_dir().join("xmind-rs-attach");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(name);
+    if std::fs::write(&path, &a.data).is_err() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(&path).spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
     }
 }

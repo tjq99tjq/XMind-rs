@@ -13,13 +13,25 @@ pub fn build_scene(sheet: &Sheet, theme_id: &str, m: &dyn TextMeasurer, edit: Op
     build_scene_root(sheet, theme_id, m, edit, None)
 }
 
-/// Same, but rendering only the subtree of `root_id` (used by drill-down).
+/// Same, but rendering only the subtree of `root_id` (used by drill-down) and
+/// optionally prefixing topics with automatic numbering (`1` / `1.1` / `1.1.1`).
 pub fn build_scene_root(
     sheet: &Sheet,
     theme_id: &str,
     m: &dyn TextMeasurer,
     edit: Option<(&str, &str)>,
     root_id: Option<&str>,
+) -> Scene {
+    build_scene_view(sheet, theme_id, m, edit, root_id, false)
+}
+
+pub fn build_scene_view(
+    sheet: &Sheet,
+    theme_id: &str,
+    m: &dyn TextMeasurer,
+    edit: Option<(&str, &str)>,
+    root_id: Option<&str>,
+    numbering: bool,
 ) -> Scene {
     let th = theme::theme_by_id(theme_id);
     let mut lx = Layout::new(th, m, edit);
@@ -28,6 +40,9 @@ pub fn build_scene_root(
         Some(t) => t,
         None => &sheet.root,
     };
+    if numbering {
+        lx.collect_numbering(root_topic);
+    }
     let root_struct = root_topic.eff_structure(Structure::LogicRight);
     let root_branch = th.root_fill;
     lx.measure(root_topic, 0, root_struct, root_branch);
@@ -101,6 +116,8 @@ struct Layout<'a> {
     boundary_hits: Vec<HitRect>,
     edit: Option<(&'a str, &'a str)>,
     sheet: Option<&'a Sheet>,
+    /// 自动编号前缀（topic id → "1.2.3"），空表示未开启
+    num: HashMap<String, String>,
 }
 
 fn max_w(level: usize) -> f32 {
@@ -152,13 +169,31 @@ impl<'a> Layout<'a> {
             boundary_hits: Vec::new(),
             edit,
             sheet: None,
+            num: HashMap::new(),
         }
     }
 
-    fn text_of<'t>(&'t self, t: &'t Topic) -> &'t str {
-        match self.edit {
-            Some((id, live)) if *id == t.id => live,
-            _ => &t.text,
+    /// 按层级生成 "1" / "1.2" / "1.2.3" 形式的显示前缀，不改动主题原文。
+    fn collect_numbering(&mut self, root: &Topic) {
+        fn walk(lx: &mut Layout, t: &Topic, prefix: &str) {
+            for (i, c) in t.children.iter().enumerate() {
+                let p = if prefix.is_empty() { format!("{}", i + 1) } else { format!("{}.{}", prefix, i + 1) };
+                lx.num.insert(c.id.clone(), p.clone());
+                walk(lx, c, &p);
+            }
+        }
+        walk(self, root, "");
+    }
+
+    fn text_of<'t>(&'t self, t: &'t Topic) -> std::borrow::Cow<'t, str> {
+        if let Some((id, live)) = self.edit {
+            if *id == t.id {
+                return std::borrow::Cow::Borrowed(live);
+            }
+        }
+        match self.num.get(&t.id) {
+            Some(p) => std::borrow::Cow::Owned(format!("{p} {}", t.text)),
+            None => std::borrow::Cow::Borrowed(&t.text),
         }
     }
 
@@ -169,7 +204,7 @@ impl<'a> Layout<'a> {
     fn content_boxed(&self, t: &Topic, level: usize, branch: Col, boxed: bool) -> Content {
         let res = theme::resolve(self.th, level, branch, t.style.as_ref(), boxed);
         let text = self.text_of(t);
-        let lines = wrap_text(self.m, text, res.size, res.bold, max_w(level));
+        let lines = wrap_text(self.m, text.as_ref(), res.size, res.bold, max_w(level));
         let lh = line_height(res.size);
         let text_w = lines
             .iter()
@@ -184,7 +219,8 @@ impl<'a> Layout<'a> {
         let baseline0 = m.ascent * res.size;
         let _ = lines.len() as f32 * lh;
 
-        let mk_size = (res.size * 1.15).clamp(14.0, 20.0);
+        // 取整到整数像素，避免图标按非整数比例缩放导致发虚
+        let mk_size = (res.size * 1.15).clamp(14.0, 20.0).round();
         let mk_w = if t.markers.is_empty() {
             0.0
         } else {
@@ -271,12 +307,12 @@ impl<'a> Layout<'a> {
         let has_visible = t.expanded && !t.children.is_empty();
 
         match st {
-            Structure::LogicRight | Structure::LogicLeft | Structure::Map => {
+            Structure::LogicRight | Structure::LogicLeft | Structure::Map | Structure::MapClockwise | Structure::MapAnticlockwise | Structure::MapUnbalanced => {
                 let mut block_h = h;
                 let mut block_w = w;
                 if has_visible {
                     match st {
-                        Structure::Map => {
+                        Structure::Map | Structure::MapClockwise | Structure::MapAnticlockwise | Structure::MapUnbalanced => {
                             let mut hr = 0.0f32;
                             let mut hl = 0.0f32;
                             let mut wr = 0.0f32;
@@ -450,7 +486,7 @@ impl<'a> Layout<'a> {
         match t.structure.unwrap_or(st) {
             Structure::LogicRight => self.place_h(t, x, y, level, Side::Right),
             Structure::LogicLeft => self.place_h(t, x, y, level, Side::Left),
-            Structure::Map => self.place_map(t, x, y),
+            Structure::Map | Structure::MapClockwise | Structure::MapAnticlockwise | Structure::MapUnbalanced => self.place_map(t, x, y),
             Structure::OrgDown | Structure::Tree => self.place_v(t, x, y, level, st, false),
             Structure::OrgUp => self.place_v(t, x, y, level, st, true),
             Structure::Timeline => self.place_timeline(t, x, y),
@@ -878,7 +914,22 @@ impl<'a> Layout<'a> {
                     let cr = self.rects[&c.id];
                     let go_left = matches!(cst, Structure::LogicLeft) || side == Some(Side::Left);
                     match cst {
-                        Structure::LogicRight | Structure::LogicLeft | Structure::Map => {
+                        Structure::LogicRight | Structure::LogicLeft => {
+                            // XMind 8 逻辑图（向右）：走折线（水平→垂直→水平），不用弧线
+                            let (p0, p1) = if go_left {
+                                (V2::new(pr.x, pr.cy()), V2::new(cr.right(), cr.cy()))
+                            } else {
+                                (V2::new(pr.right(), pr.cy()), V2::new(cr.x, cr.cy()))
+                            };
+                            let mx = (p0.x + p1.x) / 2.0;
+                            scene.prims.push(Prim::Poly {
+                                pts: vec![p0, V2::new(mx, p0.y), V2::new(mx, p1.y), p1],
+                                closed: false,
+                                fill: None,
+                                stroke: Some((lw, cb)),
+                            });
+                        }
+                        Structure::Map | Structure::MapClockwise | Structure::MapAnticlockwise | Structure::MapUnbalanced => {
                             let (p0, p1) = if go_left {
                                 (V2::new(pr.x, pr.cy()), V2::new(cr.right(), cr.cy()))
                             } else {
@@ -1035,8 +1086,18 @@ impl<'a> Layout<'a> {
             let my = start_y + text_h / 2.0;
             for (i, mk) in t.markers.iter().enumerate() {
                 let center = V2::new(start_x + c.mk_size / 2.0 + i as f32 * (c.mk_size + 4.0), my);
-                for p in mk.prims(center, c.mk_size) {
-                    scene.prims.push(p);
+                let id = mk.to_xmind_id();
+                if crate::marker::icon_png(&id).is_some() {
+                    // XMind 8 原生标记：直接画官方图标 PNG
+                    let s = c.mk_size;
+                    scene.prims.push(Prim::Image {
+                        r: crate::geo::Rect { x: center.x - s / 2.0, y: center.y - s / 2.0, w: s, h: s },
+                        asset: format!("mk:{id}"),
+                    });
+                } else {
+                    for p in mk.prims(center, c.mk_size) {
+                        scene.prims.push(p);
+                    }
                 }
             }
         }
@@ -1069,13 +1130,48 @@ impl<'a> Layout<'a> {
             }
         }
         if c.ic_l {
-            for dx in [0.0, 6.0] {
+            let is_attachment = t
+                .link
+                .as_deref()
+                .map(|l| crate::model::Doc::attachment_asset(l).is_some())
+                .unwrap_or(false);
+            if is_attachment {
+                // 附件：一张带折角的纸，一眼能和超链接区分开
+                let b = Rect::new(ix, iy - 8.0, 12.0, 16.0);
                 scene.prims.push(Prim::Rect {
-                    r: Rect::new(ix + dx, iy - 7.0, 10.0, 14.0),
-                    rounding: 5.0,
-                    fill: None,
-                    stroke: Some((1.4, Col::rgb(59, 130, 246))),
+                    r: b,
+                    rounding: 1.5,
+                    fill: Some(WHITE),
+                    stroke: Some((1.2, Col::rgb(100, 116, 139))),
                 });
+                scene.prims.push(Prim::Poly {
+                    pts: vec![
+                        V2::new(b.right() - 5.0, b.y),
+                        V2::new(b.right(), b.y + 5.0),
+                        V2::new(b.right() - 5.0, b.y + 5.0),
+                    ],
+                    closed: true,
+                    fill: Some(Col::rgb(203, 213, 225)),
+                    stroke: Some((1.0, Col::rgb(100, 116, 139))),
+                });
+                for k in 0..2 {
+                    let y = b.y + 8.0 + k as f32 * 3.5;
+                    scene.prims.push(Prim::Poly {
+                        pts: vec![V2::new(b.x + 2.5, y), V2::new(b.right() - 2.5, y)],
+                        closed: false,
+                        fill: None,
+                        stroke: Some((1.0, Col::rgb(100, 116, 139))),
+                    });
+                }
+            } else {
+                for dx in [0.0, 6.0] {
+                    scene.prims.push(Prim::Rect {
+                        r: Rect::new(ix + dx, iy - 7.0, 10.0, 14.0),
+                        rounding: 5.0,
+                        fill: None,
+                        stroke: Some((1.4, Col::rgb(59, 130, 246))),
+                    });
+                }
             }
         }
         // image

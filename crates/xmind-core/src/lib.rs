@@ -1,10 +1,12 @@
 pub mod col;
 pub mod export;
 pub mod fmt;
+pub mod gantt;
 pub mod geo;
 pub mod id;
 pub mod layout;
 pub mod marker;
+pub mod marker_sheet;
 pub mod model;
 pub mod scene;
 pub mod templates;

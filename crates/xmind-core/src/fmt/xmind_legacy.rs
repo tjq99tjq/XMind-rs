@@ -58,17 +58,53 @@ pub fn parse(content: &str) -> XRResult<Doc> {
             title,
             root,
             relationships: rels,
-            theme: None,
+            // sheet 上的 theme 引用决定整套配色，必须带出来
+            theme: sh.attr("theme").map(|s| s.to_string()),
         });
     }
-    Ok(Doc { core: DocCore { sheets, current: 0, theme: "classic-blue".into() }, assets: Default::default() })
+    Ok(Doc {
+        core: DocCore { sheets, current: 0, theme: "classic-blue".into() },
+        assets: Default::default(),
+        passthrough: Vec::new(),
+    })
 }
 
 fn parse_topic(el: &XmlElem) -> XRResult<Topic> {
     let mut t = Topic::new(el.child("title").map(|x| x.text.clone()).unwrap_or_default());
     t.id = el.attr("id").map(|s| s.to_string()).unwrap_or_else(new_id);
+    // 附件 / 超链接：XMind 8 的附件就是一个带 xlink:href 指向包内 attachments/ 的子主题
+    if let Some(href) = el.attr("xlink:href").or_else(|| el.attr("href")) {
+        if !href.trim().is_empty() {
+            t.link = Some(href.to_string());
+        }
+    }
     if let Some(sc) = el.attr("structure-class") {
         t.structure = Some(Structure::from_xmind_class(sc));
+    }
+    // 内联样式引用：styles.xml 里有对应定义，存回去才能保留原有配色
+    if let Some(sid) = el.attr("style-id") {
+        if !sid.trim().is_empty() {
+            t.style_id = Some(sid.to_string());
+        }
+    }
+    // embedded image: <xhtml:img xhtml:src="xap:resources/xxx.png" svg:width="…" svg:height="…"/>
+    if let Some(img) = el.children.iter().find(|c| c.name == "xhtml:img" || c.name == "img") {
+        if let Some(src) = img.attr("xhtml:src").or_else(|| img.attr("src")) {
+            let file = src.rsplit('/').next().unwrap_or(src);
+            let asset = file.split('.').next().unwrap_or("").to_string();
+            if !asset.is_empty() {
+                let num = |raw: Option<&str>| -> Option<f32> {
+                    let v = raw?.trim().trim_end_matches("px");
+                    let n: f32 = v.parse().ok()?;
+                    (n > 0.0).then_some(n)
+                };
+                t.image = Some(ImageRef {
+                    asset,
+                    w: num(img.attr("svg:width")).or_else(|| num(img.attr("width"))).unwrap_or(120.0),
+                    h: num(img.attr("svg:height")).or_else(|| num(img.attr("height"))).unwrap_or(90.0),
+                });
+            }
+        }
     }
     if let Some(children) = el.child("children") {
         for topics in children.children_named("topics") {

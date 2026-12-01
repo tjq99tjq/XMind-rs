@@ -5,3 +5,10 @@ dist/
 
 # 本地工作区（截图、临时测试件）
 .work/
+/*.png
+
+# 开发期辅助脚本只留本地，不入库：仓库保持纯 Rust 实现
+tools/*.ps1
+scripts/*.ps1
+scripts/*.bat
+scripts/*.cmd

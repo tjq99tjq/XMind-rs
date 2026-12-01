@@ -35,6 +35,9 @@ pub fn write(doc: &Doc, path: &Path) -> XRResult<()> {
     entries.insert("metadata.json".into(), json!({}));
     entries.insert("xmindrs.json".into(), json!({}));
     for id in doc.assets.keys() {
+        if id.starts_with("mk:") {
+            continue; // 内置标记图标不写入用户文件
+        }
         entries.insert(format!("resources/{id}.png"), json!({}));
     }
     let manifest = json!({ "file-entries": entries });
@@ -47,6 +50,9 @@ pub fn write(doc: &Doc, path: &Path) -> XRResult<()> {
 
     // resources
     for (id, asset) in &doc.assets {
+        if id.starts_with("mk:") {
+            continue;
+        }
         let name = format!("resources/{id}.{}", asset.kind);
         zip.start_file(&name, opts)?;
         zip.write_all(&asset.data)?;
@@ -257,12 +263,13 @@ pub fn parse_content(content: &str) -> XRResult<Doc> {
             title,
             root,
             relationships: rels,
-            theme: None,
+            theme: v_str(sv, "theme"),
         });
     }
     Ok(Doc {
         core: DocCore { sheets, current: 0, theme: "classic-blue".into() },
         assets: Default::default(),
+        passthrough: Vec::new(),
     })
 }
 
