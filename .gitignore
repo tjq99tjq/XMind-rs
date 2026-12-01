@@ -2,3 +2,6 @@
 Cargo.lock.orig
 *.DS_Store
 dist/
+
+# 本地工作区（截图、临时测试件）
+.work/
