@@ -96,6 +96,6 @@
 
 ### 验证
 
-- XMind 8 legacy 往返：《真实排期文件.xmind》58 主题，`org.xmind.ui.taskInfo` 37、`start-date` 37、`predecessor` 82，保存后回读三项完全相等。
-- 大文件打开：《大文件样本.xmind》13.76MB / 11,491 主题，修复后画布非白像素 9.635%（修复前 0%），内存 363MB。
+- XMind 8 legacy 往返：一份 58 主题的真实排期文件，`org.xmind.ui.taskInfo` 37、`start-date` 37、`predecessor` 82，保存后回读三项完全相等。
+- 大文件打开：一份 13.76MB / 11,491 主题的文件，修复后画布非白像素 9.635%（修复前 0%），内存 363MB。
 - 13.76MB → legacy 输出 591KB（`content.xml` 1.98MB），回读主题数 11,491（11,313 + 178）一致，XMind 8 实测可正常打开。
