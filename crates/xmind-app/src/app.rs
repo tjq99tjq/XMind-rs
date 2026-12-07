@@ -18,6 +18,9 @@ use xmind_core::XRResult;
 pub struct App {
     pub ed: Editor,
     pub lang: Lang,
+    /// 上一帧是否有可编辑文本框正在输入（egui 只在 TextEdit 有焦点时写 ime 输出）。
+    /// 用来决定 Tab/回车是画布建主题，还是交给文本框。
+    pub text_typing: bool,
     pub outline_visible: bool,
     pub props_visible: bool,
     pub ui_dark: bool,
@@ -133,6 +136,7 @@ impl App {
         let mut app = App {
             ed: Editor::new(),
             lang: prefs.lang,
+            text_typing: false,
             outline_visible: prefs.outline,
             props_visible: true,
             ui_dark: prefs.ui_dark,
@@ -774,6 +778,7 @@ impl App {
             }
         }
         self.global_keys(ctx);
+        self.canvas_keys(ctx);
         self.dropped_files(ctx);
         self.autosave_tick();
         // 窗口在不同 DPI 显示器间移动时，重新挑标记图标档位
@@ -2196,6 +2201,21 @@ impl App {
 
     // ---------- global shortcuts / misc ----------
 
+    /// 画布键盘：Tab 建子主题、回车建同级主题、方向键导航、Delete 删除…
+    ///
+    /// 必须在画控件之前调用。egui 会把 Tab 当焦点导航，在内存里先于任何控件生效：
+    /// 一旦焦点落到工具栏按钮上，`wants_keyboard_input()` 变真，画布的键盘处理
+    /// 就会被整段跳过 —— 这就是「按 Tab / 回车不生成主题」的根因。
+    fn canvas_keys(&mut self, ctx: &Context) {
+        if self.ed.editing.is_some() || self.text_typing {
+            // 原地编辑框 / 侧栏输入框在打字：键盘归它们
+            return;
+        }
+        if !ctx.is_using_pointer() {
+            canvas::keyboard(ctx, &mut self.ed);
+        }
+    }
+
     fn global_keys(&mut self, ctx: &Context) {
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && i.modifiers.command);
         if self.ed.editing.is_some() {
@@ -2361,6 +2381,9 @@ const HELP_TEXT: &str = "\
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.frame_update(ctx, frame);
+        // 记录「有文本框在输入」：egui 的 ime 输出只在可编辑 TextEdit 拿到焦点时才有值，
+        // 每帧结束后会被取空，所以必须在这里存一份给下一帧判断
+        self.text_typing = ctx.output(|o| o.ime.is_some());
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {

@@ -1400,7 +1400,11 @@ impl Editor {
         self.dirty = false;
         self.undo.clear();
         self.redo.clear();
+        // 打开文件即选中中心主题：否则一进来没有任何选中项，
+        // 按 Tab / 回车都没反应（XMind 8 同样是选中中心主题）
         self.sel.clear();
+        let root = self.doc.sheet().root.id.clone();
+        self.sel = vec![root];
         self.editing = None;
         self.drill.clear();
         self.presentation = None;
@@ -1420,7 +1424,11 @@ impl Editor {
         self.dirty = false;
         self.undo.clear();
         self.redo.clear();
+        // 打开文件即选中中心主题：否则一进来没有任何选中项，
+        // 按 Tab / 回车都没反应（XMind 8 同样是选中中心主题）
         self.sel.clear();
+        let root = self.doc.sheet().root.id.clone();
+        self.sel = vec![root];
         self.editing = None;
         self.drill.clear();
         self.presentation = None;

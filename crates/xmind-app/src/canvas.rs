@@ -626,10 +626,9 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
         }
     }
 
-    // topic keyboard (when not editing text and no other widget has focus)
-    if ed.editing.is_none() && !ctx.wants_keyboard_input() && !ctx.is_using_pointer() {
-        keyboard(&ctx, ed);
-    }
+    // 主题键盘处理已前移到 App::frame_update 的开头：
+    // 必须赶在工具栏等控件之前，否则 egui 会先把 Tab 抢去当焦点导航，
+    // 焦点落到按钮上之后本帧的键盘处理就整段被跳过了。
 
     // ---------- in-place edit ----------
     if let Some((id, buf)) = ed.editing.clone() {
@@ -683,6 +682,19 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
                 }
             } else if enter {
                 ed.commit_editing();
+                if !ctx.input(|i| i.modifiers.shift) {
+                    // XMind 8：回车提交后紧跟着建一个同级主题（中心主题建子主题）
+                    let has_parent = ed.parent_info(&id).is_some();
+                    let next = if has_parent {
+                        ed.add_sibling(&id, "")
+                    } else {
+                        ed.add_child(&id, "")
+                    };
+                    if let Some(n) = next {
+                        ed.select_topic(&n, false);
+                        ed.start_editing(&n);
+                    }
+                }
             } else if out.lost_focus() {
                 // 点击其他地方 = 确认输入（Tab 会转移焦点，已在上面先处理）
                 ed.commit_editing();
@@ -836,7 +848,7 @@ fn draw_prim(painter: &egui::Painter, prim: &Prim, v: &View, tex: &HashMap<Strin
 
 // keyboard ---------------------------------------------------------------
 
-fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
+pub(crate) fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
     // presentation mode: only stepping + exit
     if ed.presentation.is_some() {
         let (fwd, back, esc) = ctx.input(|i| {
