@@ -4525,7 +4525,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xmind-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ab_glyph",
  "dirs",
@@ -4542,14 +4542,14 @@ dependencies = [
 
 [[package]]
 name = "xmind-cli"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "xmind-core",
 ]
 
 [[package]]
 name = "xmind-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "ab_glyph",
  "chrono",
@@ -4572,7 +4572,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "xz2"
