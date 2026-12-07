@@ -56,6 +56,27 @@ cargo xtask release --version X.Y.Z --notes notes.md --proxy http://127.0.0.1:78
 
 `cargo xtask` 的别名定义在 `.cargo/config.toml`（`[alias] xtask = "run --package xtask --"`），没有它就得写 `cargo run -p xtask -- release …`。发版前它先校验 `CHANGELOG.md` 里已有 `## [X.Y.Z]` 段，没有就直接拒绝；GitHub 凭据从 `git credential fill` 自动读取（本机 Git 凭据管理器里已保存登录，无需再要 token），`--proxy` 在网络慢时指定本地代理。中途断了可以原地重跑：没有新改动会跳过提交，tag 已存在会跳过创建，只补剩下的推送 / 建 Release。
 
+## Windows 代码签名（SignPath 开源免费）
+
+裸 exe 没有签名、下载量又是零，Defender / SmartScreen 会给 `Trojan:Win32/Wacatac.B!ml` 这类启发式判词（`!ml` 即机器学习误判）。CI 里已接好 SignPath，但需要先在 SignPath 侧建好项目并回填 GitHub 配置，**没配之前签名步骤自动跳过，出包流程不变**。
+
+SignPath 侧一次性配置：
+
+1. 用 GitHub 账号注册 <https://signpath.io>，在 [SignPath Foundation](https://signpath.org/) 申请开源免费额度（仓库公开、许可证为 OSI 认可即符合，本项目是 MIT）。
+2. 新建 Organization → Project（slug 例如 `xmind-rs`），把 GitHub.com 这个 Trusted Build System 关联到项目。
+3. 建 Artifact Configuration，slug 例如 `windows-exe`，内容直接抄仓库里的 `.github/signpath/artifact-configuration.xml`。
+4. 建 Signing Policy，slug 例如 `release-signing`，发布者选 `github.com`（自动发布，不卡人工审批）。
+5. 个人设置里生成 API Token（对该项目有 submitter 权限）。
+
+GitHub 侧回填（Settings → Secrets and variables → Actions）：
+
+- Secret：`SIGNPATH_API_TOKEN`
+- Variables：`SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_SIGNING_POLICY_SLUG`、`SIGNPATH_ARTIFACT_CONFIG_SLUG`
+
+配好后 CI 的行为：Windows 编译完先把两个 exe 作为 artifact 上传 → 交 SignPath 签 → 用签好的覆盖 → `Get-AuthenticodeSignature` 校验 `Status = Valid` 才继续打 zip，校验不过直接失败，不会把未签名包发出去。
+
+签名证书由 SignPath 提供，对 SmartScreen 是「已验证发布者」；信誉仍需随下载量积累，头几次下载别人仍可能看到提示，但 Defender 的 `!ml` 启发式误报会消失。
+
 ## 本机认证现状
 
 - `git push` 依赖 Windows 凭据管理器里的 GitHub 凭据（GCM），首次推送会弹窗登录一次，之后自动复用。

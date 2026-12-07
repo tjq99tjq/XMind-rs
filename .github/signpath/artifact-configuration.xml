@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SignPath 的产物描述文件。
+
+  GitHub Actions 的 actions/upload-artifact 上传的文件在服务端是一个 ZIP，
+  所以根元素必须是 <zip-file>；里面两个 exe 都做 Authenticode 签名。
+  仓库里改了产物结构（比如以后加安装器）时，这里要同步改。
+-->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <zip-file>
+    <pe-file path="xmind-rs.exe">
+      <authenticode-sign/>
+    </pe-file>
+    <pe-file path="xmind-cli.exe">
+      <authenticode-sign/>
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

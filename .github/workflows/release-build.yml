@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  # SignPath 的 action 要读本 run 的 job/artifact 信息
+  actions: read
 
 jobs:
   build:
@@ -43,6 +45,57 @@ jobs:
 
       - name: Build
         run: cargo build --release --locked -p xmind-app -p xmind-cli
+
+      # ---- Windows 代码签名（SignPath，开源项目免费） ----
+      # 没配 SIGNPATH_* 仓库变量时整段跳过，出包照旧，只是不带签名。
+      - name: Upload unsigned exe (Windows)
+        if: runner.os == 'Windows'
+        id: unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-exe
+          path: |
+            target/release/xmind-rs.exe
+            target/release/xmind-cli.exe
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Sign exe with SignPath
+        if: runner.os == 'Windows' && vars.SIGNPATH_PROJECT_SLUG != ''
+        id: signpath
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: signed
+
+      - name: Replace with signed exe
+        if: runner.os == 'Windows' && steps.signpath.outcome == 'success'
+        shell: bash
+        run: |
+          set -e
+          ls -l signed
+          # 解出来的可能带一层目录，统一摊平后覆盖
+          find signed -name '*.exe' -exec cp -f {} target/release/ \;
+          ls -l target/release/xmind-rs.exe target/release/xmind-cli.exe
+
+      - name: Verify signature (Windows)
+        if: runner.os == 'Windows' && steps.signpath.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ok = $true
+          foreach ($f in @('target/release/xmind-rs.exe', 'target/release/xmind-cli.exe')) {
+            $s = Get-AuthenticodeSignature $f
+            Write-Host "$f -> $($s.Status) / $($s.SignerCertificate.Subject)"
+            if ($s.Status -ne 'Valid') { $ok = $false }
+          }
+          if (-not $ok) { throw "签名校验失败，停止出包" }
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
