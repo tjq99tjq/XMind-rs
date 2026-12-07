@@ -116,14 +116,6 @@ Linux 额外需要 `libgtk-3-dev libxkbcommon-dev libwayland-dev`。macOS 首次
 - PPTX / CSV 导出，Word / Excel 导入，主题内富文本，实时麦克风录音
 - 演示模式转场动画；PDF 里的文字是位图（未嵌字体子集）
 
-## Code signing policy
-
-Windows 发布包的两个可执行文件（`xmind-rs.exe`、`xmind-cli.exe`）在 CI 中自动做 Authenticode 签名，产物直接由本仓库的 GitHub Actions 从该 tag 的源码构建，签名内容与源码一一对应。
-
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-签名请求的处理流程：仓库维护者（`@tjq99tjq`）在流水线提交请求，由项目审批人复核后放行；任何人都可以在 GitHub Actions 的运行记录里看到对应的构建与签名步骤。
-
 ## License
 
 MIT，见 [LICENSE](LICENSE)。上游版权归 wooluo 及贡献者。
