@@ -102,6 +102,8 @@ pub struct Editor {
     pub scene_key: (u64, usize, String, String, String, bool, String), // (ver, sheet, drill, edit buf, theme, 编号, 筛选)
     pub scene_ver: u64,
     pub scene_edit_buf: String,
+    /// 当前原地编辑的是不是刚建出来的新主题（提交时留空则保留默认名）
+    pub editing_new: bool,
     pub tex_cache: HashMap<String, egui::TextureHandle>,
     pub toast: Option<(String, f64)>,
     /// 格式刷：复制的主题样式，下一次应用到选中主题
@@ -188,6 +190,7 @@ impl Editor {
             scene_key: (0, 0, String::new(), String::new(), String::new(), false, String::new()),
             scene_ver: 1,
             scene_edit_buf: String::new(),
+            editing_new: false,
             tex_cache: HashMap::new(),
             toast: None,
             style_clip: None,
@@ -1263,19 +1266,75 @@ impl Editor {
     pub fn start_editing(&mut self, id: &str) {
         let text = self.doc.sheet().find(id).map(|t| t.text.clone()).unwrap_or_default();
         self.editing = Some((id.to_string(), text));
+        self.editing_new = false;
+        self.scene_ver += 1;
+    }
+
+    /// XMind 8 的默认命名：一级分支叫「分支主题 N」，更深层叫「子主题 N」，
+    /// N 取同父下同名前缀的最大序号 +1（都被改过名时退回按兄弟数量编号）。
+    pub fn default_new_topic_name(&self, parent_id: &str) -> String {
+        let sheet = self.doc.sheet();
+        let prefix = if sheet.root.id == parent_id { "分支主题" } else { "子主题" };
+        let kids = sheet.find(parent_id).map(|p| p.children.as_slice()).unwrap_or(&[]);
+        let mut max = 0usize;
+        for c in kids {
+            if let Some(rest) = c.text.trim().strip_prefix(prefix) {
+                if let Ok(n) = rest.trim().parse::<usize>() {
+                    max = max.max(n);
+                }
+            }
+        }
+        let n = if max == 0 { kids.len() + 1 } else { max + 1 };
+        format!("{} {}", prefix, n)
+    }
+
+    /// 建子主题（带默认名），并立刻进入原地编辑（编辑框留空，直接打字覆盖默认名）。
+    pub fn add_child_default(&mut self, parent_id: &str) -> Option<String> {
+        let name = self.default_new_topic_name(parent_id);
+        let id = self.add_child(parent_id, &name)?;
+        self.select_topic(&id.clone(), false);
+        self.start_editing_new(&id);
+        Some(id)
+    }
+
+    /// 建同级主题（带默认名）；选中根节点时退化为建子主题。
+    pub fn add_sibling_default(&mut self, id: &str) -> Option<String> {
+        let nid = match self.parent_info(id) {
+            Some((pid, _)) => {
+                let name = self.default_new_topic_name(&pid);
+                self.add_sibling(id, &name)?
+            }
+            None => {
+                let name = self.default_new_topic_name(id);
+                self.add_child(id, &name)?
+            }
+        };
+        self.select_topic(&nid.clone(), false);
+        self.start_editing_new(&nid);
+        Some(nid)
+    }
+
+    fn start_editing_new(&mut self, id: &str) {
+        self.editing = Some((id.to_string(), String::new()));
+        self.editing_new = true;
         self.scene_ver += 1;
     }
 
     pub fn cancel_editing(&mut self) {
         if self.editing.take().is_some() {
+            self.editing_new = false;
             self.scene_ver += 1;
         }
     }
 
     pub fn commit_editing(&mut self) {
         if let Some((id, buf)) = self.editing.take() {
+            let was_new = std::mem::replace(&mut self.editing_new, false);
             let trimmed = buf.trim_end();
-            if trimmed != self.doc.sheet().find(&id).map(|t| t.text.as_str()).unwrap_or("") {
+            let cur = self.doc.sheet().find(&id).map(|t| t.text.clone()).unwrap_or_default();
+            // 新建节点直接按 Esc/回车留下空文本时，保留 XMind 8 的默认名
+            let keep_default = was_new && trimmed.trim().is_empty();
+            if !keep_default && trimmed != cur {
                 self.commit();
                 if let Some(t) = self.doc.sheet_mut().find_mut(&id) {
                     t.text = trimmed.to_string();

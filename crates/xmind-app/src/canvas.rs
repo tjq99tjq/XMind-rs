@@ -632,7 +632,14 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
 
     // ---------- in-place edit ----------
     if let Some((id, buf)) = ed.editing.clone() {
-        if let Some(r) = scene.rect_of(&id) {
+        // 兜底：节点没有排版矩形（被折叠/筛选掉等）时也不能把 editing 卡住，
+        // 否则键盘处理整段早退，Tab/回车/Delete 会一起失效。
+        let node_rect = scene.rect_of(&id).unwrap_or_else(|| {
+            let root = ed.doc.sheet().root.id.clone();
+            scene.rect_of(&root).unwrap_or_else(|| Rect::new(0.0, 0.0, 160.0, 28.0))
+        });
+        {
+            let r = node_rect;
             let sr = rect_of(&r);
             // 编辑框与节点同款字号/颜色/底色 —— 双击编辑时观感无缝
             let (size0, text_col, fill_opt) = ed.topic_visual(&id);
@@ -643,6 +650,13 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
             );
             let node_fill = c32(fill_opt.unwrap_or(scene.bg));
             let mut buf2 = buf;
+            // 新建主题的默认名（分支主题 N / 子主题 N）以灰字提示呈现，
+            // 直接打字就覆盖，不输入则提交时保留默认名。
+            let hint = if ed.editing_new && buf2.is_empty() {
+                ed.doc.sheet().find(&id).map(|t| t.text.clone()).unwrap_or_default()
+            } else {
+                String::new()
+            };
             let out = ui
                 .allocate_ui_at_rect(edit_rect, |ui| {
                     egui::Frame::none()
@@ -654,6 +668,7 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
                                     .font(FontId::proportional(sz))
                                     .desired_width(f32::INFINITY)
                                     .text_color(c32(text_col))
+                                    .hint_text(egui::RichText::new(hint).color(c32(text_col).gamma_multiply(0.45)))
                                     .frame(false),
                             )
                         })
@@ -676,24 +691,12 @@ pub fn show(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {    let size = ui.a
                 ed.cancel_editing();
             } else if tab {
                 ed.commit_editing();
-                if let Some(n) = ed.add_child(&id, "") {
-                    ed.select_topic(&n, false);
-                    ed.start_editing(&n);
-                }
+                ed.add_child_default(&id);
             } else if enter {
                 ed.commit_editing();
                 if !ctx.input(|i| i.modifiers.shift) {
                     // XMind 8：回车提交后紧跟着建一个同级主题（中心主题建子主题）
-                    let has_parent = ed.parent_info(&id).is_some();
-                    let next = if has_parent {
-                        ed.add_sibling(&id, "")
-                    } else {
-                        ed.add_child(&id, "")
-                    };
-                    if let Some(n) = next {
-                        ed.select_topic(&n, false);
-                        ed.start_editing(&n);
-                    }
+                    ed.add_sibling_default(&id);
                 }
             } else if out.lost_focus() {
                 // 点击其他地方 = 确认输入（Tab 会转移焦点，已在上面先处理）
@@ -879,10 +882,7 @@ pub(crate) fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
         match key {
             egui::Key::Tab => {
                 if let Some(id) = ed.primary().cloned() {
-                    if let Some(n) = ed.add_child(&id, "") {
-                        ed.select_topic(&n, false);
-                        ed.start_editing(&n);
-                    }
+                    ed.add_child_default(&id);
                 } else {
                     let root = ed.doc.sheet().root.id.clone();
                     ed.select_topic(&root, false);
@@ -890,17 +890,8 @@ pub(crate) fn keyboard(ctx: &egui::Context, ed: &mut Editor) {
             }
             egui::Key::Enter => {
                 if let Some(id) = ed.primary().cloned() {
-                    let no_parent = ed.parent_info(&id).is_none();
-                    if no_parent {
-                        // 根节点与概要主题：Enter 建子主题
-                        if let Some(n) = ed.add_child(&id, "") {
-                            ed.select_topic(&n, false);
-                            ed.start_editing(&n);
-                        }
-                    } else if let Some(n) = ed.add_sibling(&id, "") {
-                        ed.select_topic(&n, false);
-                        ed.start_editing(&n);
-                    }
+                    // 根节点与概要主题：Enter 建子主题；其余建同级
+                    ed.add_sibling_default(&id);
                 }
             }
             egui::Key::F2 | egui::Key::Space => {
@@ -1039,17 +1030,11 @@ fn context_menu(ui: &mut egui::Ui, ed: &mut Editor, lang: Lang) {
     let is_root = id == root_id;
     ui.menu_button(tr(lang, "insert"), |ui| {
         if ui.button(format!("{} (Tab)", tr(lang, "child"))).clicked() {
-            if let Some(n) = ed.add_child(&id, "") {
-                ed.select_topic(&n, false);
-                ed.start_editing(&n);
-            }
+            ed.add_child_default(&id);
             ui.close_menu();
         }
         if ui.add_enabled(!is_root, egui::Button::new(format!("{} (Enter)", tr(lang, "sibling")))).clicked() {
-            if let Some(n) = ed.add_sibling(&id, "") {
-                ed.select_topic(&n, false);
-                ed.start_editing(&n);
-            }
+            ed.add_sibling_default(&id);
             ui.close_menu();
         }
         if ui.add_enabled(!is_root, egui::Button::new(tr(lang, "parent"))).clicked() {

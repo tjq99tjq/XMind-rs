@@ -199,7 +199,7 @@ pub struct Relationship {
     pub arrows: Arrows,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Topic {
     pub id: Id,
     pub text: String,
@@ -247,6 +247,35 @@ pub struct Topic {
 
 fn default_true() -> bool {
     true
+}
+
+/// 新建主题必须是“展开”的：`expanded` 是折叠标记，derive 出来的 `false`
+/// 会让代码里新建的节点一出生就折叠——子节点不参与排版、没有 rect，
+/// 画布上还会画出一枚“+”徽标。手写 Default 让它与读盘默认一致。
+impl Default for Topic {
+    fn default() -> Self {
+        Topic {
+            id: Id::default(),
+            text: String::new(),
+            note: None,
+            labels: Vec::new(),
+            markers: Vec::new(),
+            link: None,
+            image: None,
+            children: Vec::new(),
+            detached: Vec::new(),
+            structure: None,
+            side: None,
+            style: None,
+            style_id: None,
+            offset: None,
+            abs_pos: None,
+            expanded: true,
+            boundaries: Vec::new(),
+            summaries: Vec::new(),
+            task: None,
+        }
+    }
 }
 
 /// 筛选时保留：自身命中、或其下有命中节点（祖先链要留着才连得上）；
@@ -781,6 +810,14 @@ mod tests {
         d.topic_mut(&root).unwrap().insert_child(None, Topic::new("A"));
         d.topic_mut(&root).unwrap().insert_child(None, Topic::new("B"));
         d
+    }
+
+    #[test]
+    fn new_topic_defaults_to_expanded() {
+        // 代码里新建的主题必须是展开的，否则子节点不进排版、Tab 建子主题会卡死
+        let t = Topic { id: "x".into(), text: "分支主题 1".into(), ..Default::default() };
+        assert!(t.expanded);
+        assert!(Topic::default().expanded);
     }
 
     #[test]
