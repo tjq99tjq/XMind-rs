@@ -21,6 +21,8 @@ pub struct App {
     /// 上一帧是否有可编辑文本框正在输入（egui 只在 TextEdit 有焦点时写 ime 输出）。
     /// 用来决定 Tab/回车是画布建主题，还是交给文本框。
     pub text_typing: bool,
+    /// 本帧从原始输入里摘下来的 Tab/回车/空格事件，稍后交回给画布处理
+    pub held_nav_keys: Vec<egui::Event>,
     pub outline_visible: bool,
     pub props_visible: bool,
     pub ui_dark: bool,
@@ -137,6 +139,7 @@ impl App {
             ed: Editor::new(),
             lang: prefs.lang,
             text_typing: false,
+            held_nav_keys: Vec::new(),
             outline_visible: prefs.outline,
             props_visible: true,
             ui_dark: prefs.ui_dark,
@@ -778,6 +781,7 @@ impl App {
             }
         }
         self.global_keys(ctx);
+        self.restore_nav_keys(ctx);
         self.canvas_keys(ctx);
         self.dropped_files(ctx);
         self.autosave_tick();
@@ -2216,6 +2220,16 @@ impl App {
         }
     }
 
+    /// 把 raw_input_hook 摘下来的 Tab/回车/空格放回本帧事件流。
+    /// 必须在画任何控件之前调用：焦点导航已经在 begin_pass 里错过了它们，
+    /// 而画布、文本框照旧能在 `i.events` 里看到这三个键。
+    fn restore_nav_keys(&mut self, ctx: &Context) {
+        if !self.held_nav_keys.is_empty() {
+            let held = std::mem::take(&mut self.held_nav_keys);
+            ctx.input_mut(|i| i.events.extend(held));
+        }
+    }
+
     fn global_keys(&mut self, ctx: &Context) {
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && i.modifiers.command);
         if self.ed.editing.is_some() {
@@ -2382,8 +2396,34 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.frame_update(ctx, frame);
         // 记录「有文本框在输入」：egui 的 ime 输出只在可编辑 TextEdit 拿到焦点时才有值，
-        // 每帧结束后会被取空，所以必须在这里存一份给下一帧判断
-        self.text_typing = ctx.output(|o| o.ime.is_some());
+        // 每帧结束后会被取空，所以必须在这里存一份给下一帧判断。
+        // 本程序没有 DragValue，egui 里只有 TextEdit 会主动抢焦点，所以「有焦点」也视为在输入。
+        self.text_typing = ctx.output(|o| o.ime.is_some()) || ctx.memory(|m| m.focused().is_some());
+    }
+
+    /// 在 egui 处理输入之前下手：Tab / 回车 / 空格是画布的快捷键，
+    /// 不能让它们参与 egui 的焦点导航（否则焦点会跳到菜单栏、工具栏按钮上，
+    /// 按钮被选中后还会画焦点环，再多按几次就在一组按钮里乱窜）。
+    /// 这里把这三个键从原始输入里摘出来，等本帧 UI 开始前再放回事件流：
+    /// 焦点导航看不到它们，画布和文本框照旧能拿到。
+    fn raw_input_hook(&mut self, _ctx: &Context, raw_input: &mut egui::RawInput) {
+        let mut held = Vec::new();
+        raw_input.events.retain(|e| {
+            if matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Tab | egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    ..
+                }
+            ) {
+                held.push(e.clone());
+                false
+            } else {
+                true
+            }
+        });
+        self.held_nav_keys = held;
     }
 
     fn save(&mut self, _storage: &mut dyn eframe::Storage) {
