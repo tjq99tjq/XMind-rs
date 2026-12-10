@@ -3,7 +3,9 @@
 本文件记录本分支（`tjq99tjq/XMind-rs`）相对上游 `wooluo/XMind-rs` 的全部改动。
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [未发布]
+## [0.4.2] - 2026-12-10
+
+复制粘贴这条路彻底打通：既能带走整棵子树，也能和系统剪贴板双向交换。
 
 ### 修复
 
