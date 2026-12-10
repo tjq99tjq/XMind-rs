@@ -88,7 +88,10 @@ pub struct Editor {
     pub sel_rel: Option<String>,
     pub editing: Option<(String, String)>, // (topic id, live buffer)
     pub view: View,
-    pub clipboard_topic: Option<Topic>,
+    /// 应用内剪贴板：可多选，存的是整棵子树（样式、标记、备注都在）
+    pub clipboard_topics: Vec<Topic>,
+    /// 上一次复制写进系统剪贴板的纯文本，用来判断「系统剪贴板是不是被别的程序换过了」
+    pub clipboard_text: String,
     pub find: Option<FindState>,
     pub pending_rel: Option<String>,
     pub drill: Vec<String>,
@@ -176,7 +179,8 @@ impl Editor {
             sel_rel: None,
             editing: None,
             view: View::new(),
-            clipboard_topic: None,
+            clipboard_topics: Vec::new(),
+            clipboard_text: String::new(),
             find: None,
             pending_rel: None,
             drill: Vec::new(),
@@ -1173,27 +1177,91 @@ impl Editor {
 
     // ---------- clipboard ----------
 
-    pub fn copy_selection(&mut self) {
-        if let Some(id) = self.primary().cloned() {
-            if let Some(t) = self.doc.sheet().find(&id) {
-                self.clipboard_topic = Some(t.clone());
+    /// 复制当前选中（支持多选）。返回要写进系统剪贴板的缩进大纲文本。
+    pub fn copy_selection(&mut self) -> Option<String> {
+        let picked = self.selection_forest();
+        if picked.is_empty() {
+            return None;
+        }
+        let text = picked.iter().map(|t| t.plain_text()).collect::<Vec<_>>().join("\n");
+        self.clipboard_topics = picked;
+        self.clipboard_text = text.clone();
+        Some(text)
+    }
+
+    /// 选中集合 → 主题列表：按文档顺序，父节点被选中时整棵子树一起取走，
+    /// 不再重复收集它的子孙（否则粘贴会重复）。
+    fn selection_forest(&self) -> Vec<Topic> {
+        if self.sel.is_empty() {
+            return self
+                .primary()
+                .and_then(|id| self.doc.sheet().find(id).cloned())
+                .map(|t| vec![t])
+                .unwrap_or_default();
+        }
+        let selected: std::collections::HashSet<&str> = self.sel.iter().map(|s| s.as_str()).collect();
+        fn walk(t: &Topic, sel: &std::collections::HashSet<&str>, out: &mut Vec<Topic>) {
+            if sel.contains(t.id.as_str()) {
+                out.push(t.clone());
+                return;
+            }
+            for c in &t.children {
+                walk(c, sel, out);
+            }
+            for c in &t.detached {
+                walk(c, sel, out);
+            }
+            for s in &t.summaries {
+                walk(&s.topic, sel, out);
             }
         }
+        let mut out = Vec::new();
+        for c in &self.doc.sheet().root.children {
+            walk(c, &selected, &mut out);
+        }
+        for c in &self.doc.sheet().root.detached {
+            walk(c, &selected, &mut out);
+        }
+        out
     }
 
-    pub fn cut_selection(&mut self) {
-        self.copy_selection();
-        self.delete_selected();
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let text = self.copy_selection();
+        if text.is_some() {
+            self.delete_selected();
+        }
+        text
     }
 
-    pub fn paste(&mut self) {
-        let Some(t) = self.clipboard_topic.clone() else { return };
-        let Some(target) = self.primary().cloned().or_else(|| Some(self.doc.sheet().root.id.clone())) else { return };
+    /// 粘贴。`external` 是系统剪贴板里的文本：
+    /// 与本进程上次复制的文本不同（说明是别的程序复制来的）就按纯文本建树，
+    /// 否则粘应用内那份带样式的子树。
+    pub fn paste(&mut self, external: Option<&str>) {
+        let ext = external
+            .map(|s| s.replace("\r\n", "\n").trim_end_matches('\n').to_string())
+            .filter(|s| !s.trim().is_empty());
+        let external_is_new = match &ext {
+            Some(e) if self.clipboard_topics.is_empty() => true,
+            Some(e) => *e != self.clipboard_text,
+            None => false,
+        };
+        if external_is_new {
+            if let Some(e) = ext {
+                self.paste_text_as_tree(&e);
+            }
+            return;
+        }
+        if self.clipboard_topics.is_empty() {
+            return;
+        }
+        let target = self.primary().cloned().unwrap_or_else(|| self.doc.sheet().root.id.clone());
         self.commit();
-        let mut copy = t;
-        reassign_ids(&mut copy);
+        let items = self.clipboard_topics.clone();
         if let Some(p) = self.doc.sheet_mut().find_mut(&target) {
-            p.insert_child(None, copy);
+            for mut t in items {
+                reassign_ids(&mut t);
+                p.insert_child(None, t);
+            }
         }
     }
 

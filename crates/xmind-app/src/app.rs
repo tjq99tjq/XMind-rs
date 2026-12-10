@@ -782,6 +782,7 @@ impl App {
         }
         self.global_keys(ctx);
         self.restore_nav_keys(ctx);
+        self.clipboard_events(ctx);
         self.canvas_keys(ctx);
         self.dropped_files(ctx);
         self.autosave_tick();
@@ -2230,6 +2231,51 @@ impl App {
         }
     }
 
+    /// 剪贴板：Ctrl+C / X / V 在 egui-winit 里就被换成了 `Event::Copy` / `Event::Cut` /
+    /// `Event::Paste(文本)`，普通按键事件根本不会发出来——所以只能从事件流里取。
+    /// 复制时把选中子树写成缩进大纲放进系统剪贴板（能粘到别的程序），
+    /// 粘贴时若剪贴板里的文本不是本进程刚写的，就当外部纯文本建树。
+    fn clipboard_events(&mut self, ctx: &Context) {
+        if self.ed.editing.is_some() || self.text_typing {
+            return; // 原地编辑框 / 侧栏输入框在打字：交给它们
+        }
+        let (copy, cut, paste_text) = ctx.input(|i| {
+            let mut copy = false;
+            let mut cut = false;
+            let mut paste: Option<String> = None;
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Cut => cut = true,
+                    egui::Event::Paste(t) => paste = Some(t.clone()),
+                    _ => {}
+                }
+            }
+            (copy, cut, paste)
+        });
+        if !copy && !cut && paste_text.is_none() {
+            return;
+        }
+        // 吃掉这三个事件，别让后面的控件再处理一遍
+        ctx.input_mut(|i| {
+            i.events.retain(|e| {
+                !matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))
+            })
+        });
+        if cut {
+            if let Some(t) = self.ed.cut_selection() {
+                ctx.copy_text(t);
+            }
+        } else if copy {
+            if let Some(t) = self.ed.copy_selection() {
+                ctx.copy_text(t);
+            }
+        }
+        if let Some(t) = paste_text {
+            self.ed.paste(Some(&t));
+        }
+    }
+
     fn global_keys(&mut self, ctx: &Context) {
         let pressed = |k: egui::Key| ctx.input(|i| i.key_pressed(k) && i.modifiers.command);
         if self.ed.editing.is_some() {
@@ -2249,12 +2295,6 @@ impl App {
             } else {
                 self.ed.undo();
             }
-        } else if pressed(egui::Key::C) {
-            self.ed.copy_selection();
-        } else if pressed(egui::Key::X) {
-            self.ed.cut_selection();
-        } else if pressed(egui::Key::V) {
-            self.ed.paste();
         } else if pressed(egui::Key::A) {
             // select all topics
             let mut ids = Vec::new();
